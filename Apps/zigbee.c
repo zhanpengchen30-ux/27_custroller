@@ -3,13 +3,33 @@
 #include "arm_state.h"
 #include "custom_ctrl.h"
 
+/* Zigbee 链路（USART6）
+ *   TX PG14：把主手 6 关节角 + 夹爪命令发给从手，10ms 一帧
+ *   RX PG9 ：备用有线控制器，解析进 custom_ctrl，不参与发送
+ *
+ * 帧格式（18 字节，与从手 27_rm_arm/Modules/arm.c 严格一致）
+ *   [0]      0xAA
+ *   [1..12]  q0..q5，int16，单位 0.001 rad
+ *   [13]     active  1=主手已使能
+ *   [14]     grip    0=张开 1=闭合
+ *   [15]     seq     帧序号，用于统计丢包
+ *   [16]     crc8    CRC-8/ATM(0x07)，覆盖 [0..15]
+ *   [17]     0x55
+ */
+
 extern UART_HandleTypeDef huart6;
+
+#define CUSTOM_CTRL_TIMEOUT_MS 200u
 
 static uint8_t rx_buf[CUSTOM_FRAME_LEN];
 static uint8_t rx_byte = 0;
 static uint8_t rx_idx = 0;
 static volatile uint8_t tx_busy = 0;
-#define CUSTOM_CTRL_TIMEOUT_MS 200u
+static uint32_t last_tx_tick = 0;
+
+volatile uint8_t zigbee_tx_buf[19] = {0};
+static uint8_t zigbee_tx_seq = 0;
+
 volatile uint32_t zigbee_send_cnt = 0;
 volatile uint32_t zigbee_tx_ok_cnt = 0;
 volatile uint32_t zigbee_tx_err_cnt = 0;
@@ -19,73 +39,49 @@ volatile uint32_t custom_ctrl_rx_byte_cnt = 0;
 volatile uint32_t custom_ctrl_valid_frame_cnt = 0;
 volatile uint8_t custom_ctrl_rx_raw[15] = {0};
 volatile uint32_t zb_tx_gap_max_ms = 0;
-volatile uint8_t zigbee_tx_buf[19] = {0};
 
-/* 帧格式（18 字节）：AA | q0..q5 (12B) | active | grip | seq | crc8 | 55
-   crc8 = CRC-8/ATM(poly 0x07)，覆盖 buf[0..15]。
-   ⚠ 从手 27_rm_arm/Modules/arm.c 里的 Zigbee_Crc8 必须与此完全一致。 */
-static uint8_t zigbee_tx_seq = 0;
-
-/* ===== 夹爪按键 PD14（2026-10-30）=====
- * CubeMX: PD14 = GPIO_Input / Pull-down / User Label = GRIP_BTN
- *         → main.h 生成 GRIP_BTN_Pin / GRIP_BTN_GPIO_Port
- * 电气：下拉输入，按键另一端接 3V3，按下读到 1。
- *       选下拉：按键线断了读 0，翻转模式下等于"保持原状"，不会误动作。
- * 消抖用 HAL_GetTick 计时而不是数调用次数 —— 改 ZIGBEE_TX_PERIOD_MS 时
- * 消抖窗口不会跟着一起变。 */
+/* ---- 夹爪按键 PD14 ----
+ * 硬件：CubeMX 里 PD14 = GPIO_Input / Pull-down / 标签 GRIP_BTN，
+ *       按键另一端接 3V3，按下读到 1。下拉保证断线时读 0（张开），不会误合。
+ */
 #define GRIP_DEBOUNCE_MS 30u
 
-volatile uint8_t  g_grip_cmd = 0;          /* 发给从手：0=开 1=合 */
+volatile uint8_t  g_grip_cmd = 0;          // 发给从手：0=张开 1=闭合
+volatile uint8_t  g_grip_raw = 0xFF;       // PD14 原始电平，排查接线用
+volatile uint32_t g_grip_press_cnt = 0;    // 有效动作次数，排查接线用
+
+// 0=点动(按住合/松开开)  1=点动按键翻转  2=自锁按键翻转
 volatile uint8_t  g_grip_toggle_mode = 2;
-/* 0 = 点动：按住闭合、松开张开
- * 1 = 点动按钮 + 翻转：按一下切一次（配自锁键会变成"按两次才切一次"）
- * 2 = 自锁按钮 + 翻转：电平每次变化都切一次  ← 默认，配自锁键正好"一下一动作" */
-volatile uint32_t g_grip_press_cnt = 0;    /* 有效按下次数，排查按键接线用 */
-volatile uint8_t  g_grip_raw = 0xFF;       /* PD14 原始电平 0/1，不经过消抖。
-                                              排查时先看这个：它不动就是线/引脚的问题，
-                                              它动而 press_cnt 不涨才是消抖逻辑的问题。 */
 
 static void Gripper_Scan(void)
 {
-    static uint8_t  stable   = 0;   /* 已确认的按键电平 */
-    static uint8_t  pending  = 0;   /* 正在计时的候选电平 */
+    static uint8_t  stable   = 0;   // 已确认的电平
+    static uint8_t  pending  = 0;   // 计时中的候选电平
     static uint32_t t_change = 0;
 
     uint8_t raw = (HAL_GPIO_ReadPin(GRIP_BTN_GPIO_Port, GRIP_BTN_Pin) == GPIO_PIN_SET) ? 1u : 0u;
-    g_grip_raw = raw;                    /* 原始电平，Watch 里直接看这个 */
+    g_grip_raw = raw;
 
-    if (raw != pending)
+    if (raw != pending)                          // 边沿：重新计时
     {
         pending  = raw;
         t_change = HAL_GetTick();
         return;
     }
-    if (raw == stable) return;
-    if ((HAL_GetTick() - t_change) < GRIP_DEBOUNCE_MS) return;
+    if (raw == stable) return;                   // 没变化
+    if ((HAL_GetTick() - t_change) < GRIP_DEBOUNCE_MS) return;   // 未稳定
 
-    /* 走到这里说明电平已经稳定地变了（raw != stable 且过了消抖窗），
-       所以下面无条件算一次"有效动作"。 */
     stable = raw;
     g_grip_press_cnt++;
 
     if (g_grip_toggle_mode == 0)
-    {
-        /* 点动：按住闭合，松开张开 */
-        g_grip_cmd = stable;
-    }
+        g_grip_cmd = stable;                     // 点动：直接跟随电平
     else if (g_grip_toggle_mode == 1)
     {
-        /* 点动按钮 + 翻转：只在"按下"沿翻转。
-           配自锁按键会变成"按两次才切一次"（按下去切、弹回来不切），
-           自锁的请用下面的模式 2。 */
-        if (stable) g_grip_cmd = (uint8_t)!g_grip_cmd;
+        if (stable) g_grip_cmd = (uint8_t)!g_grip_cmd;   // 只在按下沿翻转
     }
     else
-    {
-        /* 自锁按钮 + 翻转：每次电平变化都切一次。
-           自锁键按一下 = 电平翻一次 = 夹爪状态翻一次，正好一下一动作。 */
-        g_grip_cmd = (uint8_t)!g_grip_cmd;
-    }
+        g_grip_cmd = (uint8_t)!g_grip_cmd;       // 每个边沿都翻转
 }
 
 static uint8_t Zigbee_Crc8(const uint8_t *d, uint8_t n)
@@ -98,21 +94,17 @@ static uint8_t Zigbee_Crc8(const uint8_t *d, uint8_t n)
     }
     return crc;
 }
-static uint32_t last_tx_tick = 0;
 
 void Zigbee_Init(void)
 {
-    /* USART6 全双工：PG14(TX) 把主手关节角发给从手；PG9(RX) 保留用于
-       接有线备份控制器 / 调试回读，收到的数据存进 custom_ctrl，但不参与发送。 */
     Custom_Ctrl_Init();
     rx_idx = 0;
     last_tx_tick = HAL_GetTick();
     if (HAL_UART_Receive_IT(&huart6, &rx_byte, 1) != HAL_OK)
-    {
         zigbee_rx_err_cnt++;
-    }
 }
 
+// 阻塞发送，仅用于调试，控制任务里不要调用
 void Zigbee_Send(uint8_t *data, uint8_t len)
 {
     if (HAL_UART_Transmit(&huart6, data, len, 20) == HAL_OK)
@@ -121,13 +113,9 @@ void Zigbee_Send(uint8_t *data, uint8_t len)
         zigbee_tx_err_cnt++;
 }
 
-/* 发送主手自己的 6 个关节角给从手（18 字节，布局见文件顶部）。
-   本板是主手（自定义控制器），发的是 g_arm.q —— 即电机实测、已扣 zero_offset、
-   已按 dir 定向后的关节角，不是收到的外部数据。 */
-
 void Zigbee_SendJoints(void)
 {
-    Gripper_Scan();                  /* 消抖窗口见 GRIP_DEBOUNCE_MS */
+    Gripper_Scan();
 
     uint32_t now = HAL_GetTick();
     uint32_t gap = now - last_tx_tick;
@@ -142,19 +130,16 @@ void Zigbee_SendJoints(void)
         return;
     }
 
-    /* g_arm.q 由同一个任务里的 Arm_Control_Loop() 更新，和本函数串行执行，
-       所以这里不需要关中断做快照。 */
+    // 发的是本机实测关节角（已扣 zero_offset、已按 dir 定向），不是外部数据
     uint8_t active = (g_arm.mode == ARM_SYS_ZERO_FORCE) ? 1u : 0u;
-
     uint8_t idx = 0;
 
-    zigbee_tx_buf[idx++] = 0xAA;  // 帧头
+    zigbee_tx_buf[idx++] = 0xAA;
 
     for (int i = 0; i < 6; i++) {
-        /* 编码器量程 ±12.57 rad，×1000 后 ±12570，int16 装得下。
-           仍然钳一次：q 若为 NaN，float→int16 的转换是未定义行为。 */
+        // 钳位兼挡 NaN：float→int16 的 NaN 转换是未定义行为
         float q = g_arm.q[i];
-        if (!(q == q))        q =   0.0f;   /* 挡住 NaN */
+        if (!(q == q))        q =   0.0f;
         else if (q >  30.0f)  q =  30.0f;
         else if (q < -30.0f)  q = -30.0f;
 
@@ -164,11 +149,10 @@ void Zigbee_SendJoints(void)
     }
 
     zigbee_tx_buf[idx++] = active;
-    zigbee_tx_buf[idx++] = g_grip_cmd;                                   /* buf[14] 夹爪 0=开 1=合 */
-    zigbee_tx_buf[idx++] = zigbee_tx_seq++;                              /* buf[15] 序号：丢包可数 */
-    zigbee_tx_buf[idx++] = Zigbee_Crc8((const uint8_t *)zigbee_tx_buf, idx); /* buf[16] 校验 [0..15] */
-
-    zigbee_tx_buf[idx++] = 0x55;  // 帧尾（共 18 字节）
+    zigbee_tx_buf[idx++] = g_grip_cmd;
+    zigbee_tx_buf[idx++] = zigbee_tx_seq++;
+    zigbee_tx_buf[idx++] = Zigbee_Crc8((const uint8_t *)zigbee_tx_buf, idx);
+    zigbee_tx_buf[idx++] = 0x55;
 
     tx_busy = 1;
     if (HAL_UART_Transmit_IT(&huart6, (uint8_t *)zigbee_tx_buf, idx) != HAL_OK)
@@ -180,8 +164,7 @@ void Zigbee_SendJoints(void)
 
 void Zigbee_OnRx(uint8_t byte)
 {
-    /* Fixed-length parser: seek 0xAA, then consume exactly one frame. This
-       prevents stale bytes in a rolling window from refreshing online state. */
+    // 定长解析：先找帧头，之后严格吃满一帧，避免滑窗里的旧字节刷新在线状态
     if (rx_idx == 0)
     {
         if (byte == CUSTOM_FRAME_HEAD1) rx_buf[rx_idx++] = byte;
@@ -213,7 +196,6 @@ void Zigbee_OnRx(uint8_t byte)
     }
 }
 
-// RX interrupt callback
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
     if (huart->Instance == USART6) {
@@ -252,4 +234,3 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
         zigbee_tx_ok_cnt++;
     }
 }
-
