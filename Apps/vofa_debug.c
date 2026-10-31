@@ -9,6 +9,15 @@
 
 extern UART_HandleTypeDef huart3;
 
+/* 发送计数：判断"MCU 到底有没有在发"。
+   串口收不到数据时先看这两个：
+     vofa_tx_cnt 在涨、PC 收不到 -> 100% 接线问题（PD8 没接到 TTL 的 RX）
+     vofa_tx_cnt 不涨             -> 软件问题（任务没跑 / UART 忙）
+   注意：HAL_UART_Transmit 是阻塞的，一行 268B@115200 约 23ms，
+   超时给 30ms 才不会被截断。 */
+volatile uint32_t vofa_tx_cnt = 0;      /* 成功发送的行数 */
+volatile uint32_t vofa_tx_err = 0;      /* 超时/失败次数 */
+
 void VOFA_SendData(void)
 {
     /*
@@ -73,6 +82,11 @@ void VOFA_SendData(void)
         (unsigned)custom_ctrl_rx_raw[14]);
 
     if (len > 0 && len < (int)sizeof(buf))
+    {
         /* 一行约 268 字节 @115200 = 23.3ms，超时必须大于它，否则每帧都被截断 */
-        HAL_UART_Transmit(&huart3, (uint8_t *)buf, (uint16_t)len, 30);
+        if (HAL_UART_Transmit(&huart3, (uint8_t *)buf, (uint16_t)len, 30) == HAL_OK)
+            vofa_tx_cnt++;
+        else
+            vofa_tx_err++;
+    }
 }
