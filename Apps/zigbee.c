@@ -2,6 +2,7 @@
 #include "usart.h"
 #include "arm_state.h"
 #include "custom_ctrl.h"
+#include "vofa_debug.h"
 
 /* Zigbee 链路（USART6）
  *   TX PG14：把主手 6 关节角 + 夹爪命令发给从手，10ms 一帧
@@ -115,6 +116,10 @@ void Zigbee_Send(uint8_t *data, uint8_t len)
 
 void Zigbee_SendJoints(void)
 {
+    /* 调试时若把 VOFA 输出切到 USART6（g_vofa_port==2），必须停发关节帧，
+       否则两路数据在同一根线上交错，PC 端和从手端都解不出来。 */
+    if (g_vofa_port == 2) return;
+
     Gripper_Scan();
 
     uint32_t now = HAL_GetTick();

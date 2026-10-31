@@ -8,13 +8,15 @@
 #include <math.h>
 
 extern UART_HandleTypeDef huart3;
+extern UART_HandleTypeDef huart6;
 extern UART_HandleTypeDef huart7;
 
 /* 调试口选择，Watch 里实时改，不用重烧：
      0 = USART3 (PD8)   默认
-     1 = UART7  (PE8)   备用。工程里 UART7 配好了但没被任何模块使用，
-                        如果 PD8 那头收不到可读数据，改 1 试 PE8。
-   两个都是 115200 / 8N1。 */
+     1 = UART7  (PE8)   备用。工程里 UART7 配好了但没被任何模块使用。
+     2 = USART6 (PG14)  Zigbee 口，仅调试用。设成 2 时 Zigbee_SendJoints
+                        会自动停发，否则两路数据会互相穿插成乱码。
+   三个口都是 115200 / 8N1。 */
 volatile uint8_t g_vofa_port = 0;
 
 /* 发送计数：判断"MCU 到底有没有在发"。
@@ -92,7 +94,9 @@ void VOFA_SendData(void)
     if (len > 0 && len < (int)sizeof(buf))
     {
         /* 一行约 268 字节 @115200 = 23.3ms，超时必须大于它，否则每帧都被截断 */
-        UART_HandleTypeDef *hp = g_vofa_port ? &huart7 : &huart3;
+        UART_HandleTypeDef *hp = (g_vofa_port == 2) ? &huart6
+                                : (g_vofa_port == 1) ? &huart7
+                                                     : &huart3;
         if (HAL_UART_Transmit(hp, (uint8_t *)buf, (uint16_t)len, 30) == HAL_OK)
             vofa_tx_cnt++;
         else
