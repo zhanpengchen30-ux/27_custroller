@@ -12,7 +12,10 @@ extern UART_HandleTypeDef huart3;
 void VOFA_SendData(void)
 {
     /*
-     * 输出：主手反馈q1..q6、USART6控制器目标q1..q6、链路状态及最近15个USART6原始字节。
+     * 输出：q1..q6（主手实测关节角）、tor1..tor6（电机实测力矩）、
+     *       链路状态及最近 15 个 USART6 原始字节。
+     * 第 7~12 个浮点原来是控制器目标角，现改为电机力矩 —— 重力辨识要用它，
+     * 且字段数不变，不必加大 buf（CommTask 栈只有 2KB）。
      */
     uint8_t online_mask = 0;
     for (int i = 0; i < 6; i++)
@@ -37,9 +40,9 @@ void VOFA_SendData(void)
         "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%u,%u,%u,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%lu,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",
         g_arm.q[0], g_arm.q[1], g_arm.q[2],
         g_arm.q[3], g_arm.q[4], g_arm.q[5],
-        ctrl_snapshot.target_joint[0], ctrl_snapshot.target_joint[1],
-        ctrl_snapshot.target_joint[2], ctrl_snapshot.target_joint[3],
-        ctrl_snapshot.target_joint[4], ctrl_snapshot.target_joint[5],
+        g_arm.motors[0].tor, g_arm.motors[1].tor,
+        g_arm.motors[2].tor, g_arm.motors[3].tor,
+        g_arm.motors[4].tor, g_arm.motors[5].tor,
         (unsigned)g_arm.mode,
         (unsigned)online_mask,
         (unsigned)((ctrl_snapshot.online ? 1u : 0u) | (ctrl_snapshot.active ? 2u : 0u)),
