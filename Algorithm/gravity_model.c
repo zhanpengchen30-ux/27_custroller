@@ -4,24 +4,39 @@
 #define G_CONST 9.80665f
 
 /* ==========================================================================
- * 段参数表（实测 2026-10-24，单位：kg / m）
+ * 段参数表（单位：kg / m）
+ *
+ * 2026-11-02 换成 SolidWorks 质量属性反算的值：
+ *   tools/sw_segments.py     从 SW 导出的 URDF+CSV 算每段 m / lc
+ *   tools/diag_horizontal.py 拿 tools/data/raw.csv 的实测力矩核对
+ * 核对结果：只用"电机确实在出力"的那 40% 行重新解 K，得 K1=1.870、K2=1.061，
+ * 与这里的 1.864 / 1.046 差 0.3% / 1.5%（RMSE 0.05 N·m，R²>0.99）。
+ * 另外 40% 行的实测力矩只有预测的 1/5（电机没出力），脚本里已剔掉。
+ * 所以 g_scale_j2 / g_scale_j3 都能回到 1.00，不用再手调。
+ *
  * 全部声明为 volatile，是为了能在 Keil Watch 里实时改、改完立刻生效，不用重烧。
  * ========================================================================== */
 
-/* 段A：J2 轴 → J3 轴 */
-volatile float g_segA_m  = 0.354f;   /* 质量                                  */
-volatile float g_segA_L  = 0.150f;   /* 段长（两关节轴心距）                   */
-volatile float g_segA_lc = 0.075f;   /* 质心距近端关节  ← TODO 待实测，现按 L/2 */
+/* 段A：J2 轴 → J3 轴（SW Empty_Link3 = 大臂 + 肘电机） */
+volatile float g_segA_m  = 0.3172f;  /* 质量                                  */
+volatile float g_segA_L  = 0.1500f;  /* 段长（两关节轴心距）                   */
+volatile float g_segA_lc = 0.1417f;  /* 质心在 94.5% 处：肘电机装在大臂远端，
+                                        不是 L/2。旧值 0.075 是猜的。           */
 
-/* 段B：J3 轴 → J5 轴（含 J4 滚转，轴与连杆共线，合并成一段） */
-volatile float g_segB_m  = 0.811f;
-volatile float g_segB_L  = 0.150f;
-volatile float g_segB_lc = 0.075f;   /* TODO 待实测 */
+/* 段B：J3 轴 → J5 轴（含 J4 滚转，轴与连杆共线，合并成一段）
+   SW Empty_Link4 + Empty_Link5 = 3轴架/垫 + 小臂 + 两个电机 */
+volatile float g_segB_m  = 0.6227f;
+volatile float g_segB_L  = 0.1540f;
+volatile float g_segB_lc = 0.0860f;  /* 55.8% of L */
 
-/* 段C：J5 轴 → 末端（含 J6 滚转，轴与末端共线，合并成一段） */
-volatile float g_segC_m  = 0.445f;
-volatile float g_segC_L  = 0.082f;   /* 段C 之后没有关节了，此值仅供参考       */
-volatile float g_segC_lc = 0.041f;   /* TODO 待实测 */
+/* 段C：J5 轴 → 末端（含 J6 滚转，轴与末端共线，合并成一段）
+   SW Empty_Link6 + Empty_Link7 = 腕电机 + 末端打印件 */
+volatile float g_segC_m  = 0.3446f;
+volatile float g_segC_L  = 0.0348f;  /* J5→J6 轴间距，此值仅供参考            */
+volatile float g_segC_lc = 0.0097f;  /* 腕电机 0.2965 kg 的质心就压在 J5 轴上
+                                        （偏 1.5mm），只有 48g 末端件在 55mm 外。
+                                        所以 J5 的重力矩只有 0.033 N·m，
+                                        旧值 0.041 让它大了 5 倍。              */
 
 /* --------------------------------------------------------------------------
  * 每个关节只留一个符号，用一次静态实验定死，之后不要再动。
