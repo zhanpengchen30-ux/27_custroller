@@ -26,25 +26,33 @@ volatile float g_grav_dir_j2 = 1.0f;
 volatile float g_grav_dir_j3 = -1.0f;    /* 必须 -1，见上面推导 */
 volatile float g_grav_dir_j5 = 1.0f;
 volatile float g_grav_dir_j4 = 1.0f;
-/* 补偿比例（实机整定）。两者相差 22%，根源是平面模型要求 K2/K3 在
-   J2/J3 之间共享，而实机要求不同 —— 它是模型缺的自由度，不是临时补丁。
-   根治只能靠 URDF + RNEA 重新出参数。
-   J5 力矩仅 0.18 N·m，与静摩擦同量级标不出来，关闭。 */
-volatile float g_scale_j2 = 0.90f;
-volatile float g_scale_j3 = 1.10f;
+/* 补偿比例。2026-11-02 段参数换成 SolidWorks 质量属性反算的值之后，
+   J2/J3 都回到 1.00：原来 0.90 / 1.10 那 22% 的差不是"模型缺自由度"，
+   是 lc 和质量填错了（lcA 按 L/2 猜、mB/mC 偏大）。
+   核对见 tools/diag_horizontal.py：用电机真正出力的那 40% 行重解 K，
+   K1 差 0.3%、K2 差 1.5%。原来 J3 的有效输出 1.251×1.10=1.376，
+   实测只需要 ~1.05，一直在过补偿 30%。
+   J5 力矩仅 0.033 N·m（腕电机质心就压在 J5 轴上），与静摩擦同量级标不出来，关闭。 */
+/* 回归 1.00：tools/diag_horizontal.py 用 1149 行"电机确实在出力"的实测数据
+   独立解出 K1=1.870 / K2=1.061，与 CAD 反算的 1.864 / 1.046 差 0.3% / 1.5%
+   （RMSE 0.05 N·m，R²>0.99）。模型本身已经是准的，任何 ≠1 的 scale 都是过补。
+   曾经的 1.10 让 J3 多补 10%，手感上表现为往上顶。 */
+volatile float g_scale_j2 = 1.00f;
+volatile float g_scale_j3 = 1.00f;
 volatile float g_scale_j4 = 1.0f;   /* J4 项模型里是 0，这个值暂时无效 */
 volatile float g_scale_j5 = 0.0f;   /* 关掉 J5 补偿 */
 /* 拖动阻尼 kd。kp=0 时没有位置刚度，稳态角速度 ≈ τe/kd：
    太小(0.05) 竖直附近会"弹飞"，太大(0.40) 推起来像在泥里。 */
 volatile float g_drag_kd  = 0.08f;
 
-/* J4 单独阻尼。J4 重力矩最大仅 0.18 N·m，比 4310 自身静摩擦还小 ——
-   补偿推不动它，但末端偏载一过摩擦它就自己转到底（"总是掉"）。
+/* J4 单独阻尼。J4 重力矩最大仅 0.033 N·m（= g·mC·lcC），比 4310 自身静摩擦
+   还小一个量级 —— 补偿推不动它，但末端偏载一过摩擦它就自己转到底（"总是掉"）。
    加大阻尼把"掉"变成"缓慢漂"，代价是手转也变沉。
    0.5 ≈ 10°/s，1.5 ≈ 4°/s，3~5 几乎不动。其他关节仍用 g_drag_kd。 */
 volatile float g_j4_kd = 0.5f;
-// J5 补偿开关：与旧工程一致，默认关。J5 满量程仅 0.18 N·m，和静摩擦同量级，
-// 开了也只是引入噪声。等 J2/J3 调稳、且换了低摩擦方案再考虑。
+// J5 补偿开关：默认关。J5 满量程仅 0.033 N·m —— 腕电机的质心就压在 J5 轴上，
+// 只有 48g 的末端打印件在 55mm 外出力矩，和静摩擦同量级，开了也只是引入噪声。
+// 换了更重的末端执行器再重新算（tools/sw_segments.py）。
 volatile uint8_t g_j5_comp_enable = 0;
 
 /* 标定用刚度 kp。平时必须 0（零刚度拖动）。
@@ -276,10 +284,14 @@ void Arm_Control_Loop(void)
 
     /* 实时模型误差：标定模式(g_calib_kp>0 且 grav 关)下,
        tor=真实重力力矩, tau_gravity=模型值, 差值就是模型误差。
-       正数 = 模型补少了(欠补,松手往下沉), 负数 = 补多了(过补,松手往上顶)。 */
-    g_dbg_err_j2 = g_arm.motors[1].tor - g_arm.tau_gravity[1];
-    g_dbg_err_j3 = g_arm.motors[2].tor - g_arm.tau_gravity[2];
-    g_dbg_err_j5 = g_arm.motors[4].tor - g_arm.tau_gravity[4];
+       正数 = 模型补少了(欠补,松手往下沉), 负数 = 补多了(过补,松手往上顶)。
+       ★ 实测值先乘 g_grav_dir_j* 换到模型坐标系再相减。J3 的电机正方向是
+         "下落"，和模型反号；不换的话 J3 恒读出 -2 倍模型值，永远像"过补"，
+         而且符号含义和 J2 相反。换了之后三个关节的"正数=欠补"才一致。
+         下面 g_dbg_pose_te 同理。 */
+    g_dbg_err_j2 = g_grav_dir_j2 * g_arm.motors[1].tor - g_arm.tau_gravity[1];
+    g_dbg_err_j3 = g_grav_dir_j3 * g_arm.motors[2].tor - g_arm.tau_gravity[2];
+    g_dbg_err_j5 = g_grav_dir_j5 * g_arm.motors[4].tor - g_arm.tau_gravity[4];
 
     /* 电机应出力矩：kp/p_des/kd/t_ff 此刻还是上一拍发出去的值，静态下无差别 */
     g_dbg_tau_cmd_j2 = g_arm.motors[1].kp * (g_arm.motors[1].p_des - g_arm.q[1])
@@ -342,9 +354,12 @@ void Arm_Control_Loop(void)
                 g_dbg_pose_tor[n][0] = t1;
                 g_dbg_pose_tor[n][1] = t2;
                 g_dbg_pose_tor[n][2] = t4;
-                g_dbg_pose_te[n][0] = t1 - g_arm.tau_gravity[1];
-                g_dbg_pose_te[n][1] = t2 - g_arm.tau_gravity[2];
-                g_dbg_pose_te[n][2] = t4 - g_arm.tau_gravity[4];
+                /* te = 换到模型坐标系后的实测 - 模型。fit_lc.py 里 实测 = tm + te，
+                   所以这样算出来的 te 才能直接喂进去。J3 不乘 dir 的话
+                   tm + te 解出来的"J3 实测力矩"会整个反号。 */
+                g_dbg_pose_te[n][0] = g_grav_dir_j2 * t1 - g_arm.tau_gravity[1];
+                g_dbg_pose_te[n][1] = g_grav_dir_j3 * t2 - g_arm.tau_gravity[2];
+                g_dbg_pose_te[n][2] = g_grav_dir_j5 * t4 - g_arm.tau_gravity[4];
             }
             g_dbg_pose_tc[n][0] = g_dbg_tau_cmd_j2;
             g_dbg_pose_tc[n][1] = g_dbg_tau_cmd_j3;
