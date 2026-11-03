@@ -8,66 +8,77 @@
     质心 p_j 对 q_i 的偏导 = a_i × (p_j - o_i)
     所以   tau_i = Σ_j  m_j · [a_i × (p_j - o_i)] · g_vec
     其中 g_vec = (0, 0, -9.81)
+    只有 i 的远端连杆参与：近端连杆不随 q_i 动，偏导恒为 0。
 
-如果这个脚本算出来的数和固件一致，就说明 URDF 的关节位置/轴向/质量都没写错，
-可以直接拿去喂 Pinocchio 做正式辨识。
+三件必须做对的事（前两版都错在这里）：
+    1. fixed 关节也要走 FK，否则挂在 fixed 子 link 上的质量（段A）整个漏掉
+    2. <link name="x"/> 自闭合写法是合法 URDF，不能用 "…</link>" 配对去抓
+    3. 固件的比较列要用 gravity_model.c 现在的段参数，不是早期猜的 0.075 那组
+
+用法：
+    python tools/check_urdf_gravity.py tools/master_arm.urdf
+水平伸直位应得 τ_J2=2.9420 / τ_J3=1.0783 / τ_J5=0.0328，总质量 2.0086 kg。
 """
-import re
 import math
+import re
 import sys
+
+G = 9.80665
+
+# 固件 gravity_model.c 的段参数（kg / m），与 tools/master_arm.urdf 必须一一对应
+SEG = {
+    "A": dict(m=0.3172, L=0.1500, lc=0.1417),
+    "B": dict(m=0.6227, L=0.1540, lc=0.0860),
+    "C": dict(m=0.3446, L=0.0348, lc=0.0097),
+}
+# 固件的仰角符号：θA=q2，θB=θA+g_sign_q3·q3，θC=θB+g_sign_q5·q5
+SIGN_Q3, SIGN_Q5 = -1.0, +1.0
+
+
+def _nums(attrs, key, default):
+    m = re.search(key + r'="([^"]+)"', attrs)
+    return tuple(float(v) for v in m.group(1).split()) if m else default
 
 
 def load_urdf(path):
-    """极简 URDF 解析：只取 joint 的 origin/axis 和 link 的 mass/com"""
+    """解析 link 的 mass/inertial origin 和 joint 的 origin/axis/parent/child"""
     s = open(path, encoding="utf-8").read()
+    s = re.sub(r"<!--.*?-->", "", s, flags=re.S)
 
     links = {}
-    for m in re.finditer(r'<link\s+name="([^"]+)"(.*?)</link>', s, re.S):
-        name, body = m.group(1), m.group(2)
+    for m in re.finditer(r'<link\s+name="([^"]+)"\s*(?:/>|>(.*?)</link>)', s, re.S):
+        name, body = m.group(1), m.group(2) or ""
         im = re.search(r"<inertial>(.*?)</inertial>", body, re.S)
         if not im:
             links[name] = (0.0, (0.0, 0.0, 0.0))
             continue
         ib = im.group(1)
         mass = float(re.search(r'<mass\s+value="([^"]+)"', ib).group(1))
-        om = re.search(r'<origin\s+xyz="([^"]+)"', ib)
-        com = tuple(float(v) for v in om.group(1).split()) if om else (0.0, 0.0, 0.0)
+        om = re.search(r"<origin([^/>]*)/?>", ib)
+        com = _nums(om.group(1), "xyz", (0.0, 0.0, 0.0)) if om else (0.0, 0.0, 0.0)
         links[name] = (mass, com)
 
     joints = []
     for m in re.finditer(r'<joint\s+name="([^"]+)"\s+type="([^"]+)"(.*?)</joint>', s, re.S):
         name, jtype, body = m.group(1), m.group(2), m.group(3)
-        if jtype != "revolute":
-            continue
-        om = re.search(r'<origin\s+xyz="([^"]+)"', body)
+        om = re.search(r"<origin([^/>]*)/?>", body)
+        xyz = _nums(om.group(1), "xyz", (0.0, 0.0, 0.0)) if om else (0.0, 0.0, 0.0)
+        rpy = _nums(om.group(1), "rpy", (0.0, 0.0, 0.0)) if om else (0.0, 0.0, 0.0)
         am = re.search(r'<axis\s+xyz="([^"]+)"', body)
-        pm = re.search(r'<parent\s+link="([^"]+)"', body)
-        cm = re.search(r'<child\s+link="([^"]+)"', body)
-        joints.append({
-            "name": name,
-            "xyz": tuple(float(v) for v in om.group(1).split()) if om else (0, 0, 0),
-            "axis": tuple(float(v) for v in am.group(1).split()) if am else (0, 0, 1),
-            "parent": pm.group(1),
-            "child": cm.group(1),
-        })
-
-    # 按 parent->child 串成一条链
-    chain = []
-    cur = "base_link"
-    while True:
-        nxt = next((j for j in joints if j["parent"] == cur), None)
-        if nxt is None:
-            break
-        chain.append(nxt)
-        cur = nxt["child"]
-    return links, chain
+        axis = tuple(float(v) for v in am.group(1).split()) if am else (0.0, 0.0, 0.0)
+        joints.append(dict(
+            name=name, type=jtype, xyz=xyz, rpy=rpy, axis=axis,
+            parent=re.search(r'<parent\s+link="([^"]+)"', body).group(1),
+            child=re.search(r'<child\s+link="([^"]+)"', body).group(1),
+        ))
+    return links, joints
 
 
-def mat_mul(A, B):
+def mm(A, B):
     return [[sum(A[i][k] * B[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 
 
-def mat_vec(A, v):
+def mv(A, v):
     return tuple(sum(A[i][k] * v[k] for k in range(3)) for i in range(3))
 
 
@@ -87,94 +98,141 @@ def rot_axis(axis, th):
     ]
 
 
-def gravity_torque(links, chain, q, g=9.80665):
-    """算出每个关节的重力力矩（世界系 z 向上，重力为 -z）"""
-    n = len(chain)
-    # 正运动学：每个 link 的位姿
-    R = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-    pos = (0.0, 0.0, 0.0)
-    frames = []          # (R, 位置, 关节世界轴, 关节世界位置)
-    for i, j in enumerate(chain):
-        # 关节原点相对父 link
-        p_joint = tuple(pos[k] + sum(R[k][m] * j["xyz"][m] for m in range(3)) for k in range(3))
-        a_world = mat_vec(R, j["axis"])
-        # 绕关节轴转 q[i]
-        Rj = rot_axis(j["axis"], q[i])
-        R = mat_mul(R, Rj)
-        pos = p_joint
-        frames.append((R[:], pos, a_world, p_joint))
+def rot_rpy(rpy):
+    """URDF 约定：rpy = Rz(yaw)·Ry(pitch)·Rx(roll)"""
+    r, p, y = rpy
+    return mm(rot_axis((0, 0, 1), y), mm(rot_axis((0, 1, 0), p), rot_axis((1, 0, 0), r)))
 
-    # 收集质心世界坐标（记下它属于第几个 link，只对远端求和）
+
+def forward_kinematics(links, joints, q_rev):
+    """整树 FK。返回 link 位姿、每个转动关节的世界轴/轴心、每个 link 的上游转动关节集合"""
+    by_parent = {}
+    for j in joints:
+        by_parent.setdefault(j["parent"], []).append(j)
+    by_child = {j["child"]: j for j in joints}
+
+    ident = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    frames = {"base_link": (ident, (0.0, 0.0, 0.0))}
+    jinfo, order, k = {}, ["base_link"], 0
+    while order:
+        cur = order.pop(0)
+        Rc, pc = frames[cur]
+        for j in by_parent.get(cur, []):
+            pj = tuple(pc[n] + sum(Rc[n][t] * j["xyz"][t] for t in range(3)) for n in range(3))
+            Rj = mm(Rc, rot_rpy(j["rpy"]))
+            if j["type"] == "revolute":
+                if k >= len(q_rev):
+                    break
+                jinfo[j["name"]] = (pj, mv(Rj, j["axis"]))
+                Rj = mm(Rj, rot_axis(j["axis"], q_rev[k]))
+                k += 1
+            frames[j["child"]] = (Rj, pj)
+            order.append(j["child"])
+
+    ancestors = {}
+    for name in frames:
+        cur, rev = name, []
+        while cur in by_child:
+            j = by_child[cur]
+            if j["type"] == "revolute":
+                rev.append(j["name"])
+            cur = j["parent"]
+        ancestors[name] = set(rev)
+    return frames, jinfo, ancestors
+
+
+def gravity_torques(links, joints, q_rev):
+    frames, jinfo, ancestors = forward_kinematics(links, joints, q_rev)
+    gvec = (0.0, 0.0, -G)
     coms = []
-    for i, j in enumerate(chain):
-        m, com = links.get(j["child"], (0.0, (0, 0, 0)))
-        if m <= 1e-6:
+    for name, (Rl, pl) in frames.items():
+        m, com = links.get(name, (0.0, (0, 0, 0)))
+        if m <= 1e-9:
             continue
-        Rw, pw, _, _ = frames[i]
-        pc = tuple(pw[k] + sum(Rw[k][t] * com[t] for t in range(3)) for k in range(3))
-        coms.append((i, m, pc))
+        pc = tuple(pl[n] + sum(Rl[n][t] * com[t] for t in range(3)) for n in range(3))
+        coms.append((name, m, pc, ancestors[name]))
 
-    # tau_i = Σ_{j 在 i 远端} m_j [(a_i × (p_j - o_i)) · g]
-    # 近端连杆不随 q_i 转动，偏导恒为 0，必须排除，否则会算出虚高的力矩
-    tau = []
-    gvec = (0.0, 0.0, -g)
-    for i in range(n):
-        _, _, a, o = frames[i]
+    total_mass = sum(m for _, m, _, _ in coms)
+    tau, order = {}, [j["name"] for j in joints if j["type"] == "revolute"]
+    for jn in order:
+        o, a = jinfo[jn]
         tot = 0.0
-        for idx, m, p in coms:
-            if idx < i:
+        for _, m, p, anc in coms:
+            if jn not in anc:
                 continue
-            r = (p[0] - o[0], p[1] - o[1], p[2] - o[2])
+            r = tuple(p[n] - o[n] for n in range(3))
             cr = (a[1] * r[2] - a[2] * r[1],
                   a[2] * r[0] - a[0] * r[2],
                   a[0] * r[1] - a[1] * r[0])
-            tot += m * (cr[0] * gvec[0] + cr[1] * gvec[1] + cr[2] * gvec[2])
-        tau.append(tot)
-    return tau
+            tot += m * sum(cr[n] * gvec[n] for n in range(3))
+        tau[jn] = tot
+    return tau, order, jinfo, total_mass
 
 
 def firmware_model(thA, thB, thC):
-    """固件里 gravity_model.c 的三段模型（scale=1.0，无 scale 修正）"""
-    G, mA, LA, mB, LB, mC, LC = 9.80665, 0.354, 0.150, 0.811, 0.150, 0.445, 0.082
-    lcA, lcB, lcC = 0.075, 0.075, 0.041
+    """gravity_model.c 的三段模型，逐字对应 Arm_CalcGravityTorque"""
+    A, B, C = SEG["A"], SEG["B"], SEG["C"]
     cA, cB, cC = (math.cos(math.radians(x)) for x in (thA, thB, thC))
-    t2 = G * (mA * lcA * cA
-              + mB * (LA * cA + lcB * cB)
-              + mC * (LA * cA + LB * cB + lcC * cC))
-    t3 = G * (mB * lcB * cB + mC * (LB * cB + lcC * cC))
-    t5 = G * mC * lcC * cC
+    t2 = G * (A["m"] * A["lc"] * cA
+              + B["m"] * (A["L"] * cA + B["lc"] * cB)
+              + C["m"] * (A["L"] * cA + B["L"] * cB + C["lc"] * cC))
+    t3 = G * (B["m"] * B["lc"] * cB + C["m"] * (B["L"] * cB + C["lc"] * cC))
+    t5 = G * C["m"] * C["lc"] * cC
     return t2, t3, t5
 
 
+def k_values():
+    """三段仰角余弦的系数：水平伸直时 τ_J2 = K1+K2+K3"""
+    A, B, C = SEG["A"], SEG["B"], SEG["C"]
+    return (G * (A["m"] * A["lc"] + (B["m"] + C["m"]) * A["L"]),
+            G * (B["m"] * B["lc"] + C["m"] * B["L"]),
+            G * C["m"] * C["lc"])
+
+
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "tools/your_arm.urdf"
-    links, chain = load_urdf(path)
+    path = sys.argv[1] if len(sys.argv) > 1 else "tools/master_arm.urdf"
+    links, joints = load_urdf(path)
+    rev = [j["name"] for j in joints if j["type"] == "revolute"]
     print("URDF: %s" % path)
-    print("链上转动关节 %d 个: %s" % (len(chain), " -> ".join(j["name"] for j in chain)))
+    print("转动关节 %d 个: %s" % (len(rev), " -> ".join(rev)))
+
+    _, _, _, tm = gravity_torques(links, joints, [0.0] * len(rev))
+    print("挂上活动的总质量 %.4f kg" % tm)
+    K1, K2, K3 = k_values()
+    print("固件系数 K1=%.4f K2=%.4f K3=%.4f  （水平伸直 τ_J2 上限 %.4f）" % (K1, K2, K3, K1 + K2 + K3))
     print()
 
+    # URDF 的力矩符号跟着世界系轴走，固件的跟着电机方向约定走，两边可能整体差一个
+    # 符号。用水平伸直位把每个关节的符号对齐一次，之后比带符号的值，这样越过
+    # 90° 后 cos 变号的行为也一起在检查里，不会被 abs() 抹平。
+    tau0, order, _, _ = gravity_torques(links, joints, [0.0] * len(rev))
+    sgn = {}
+    for jn in order:
+        sgn[jn] = 1.0 if tau0[jn] >= 0 else -1.0
+
+    # 姿态用三段仰角 θA/θB/θC 描述，再各自换算成 URDF 和固件的关节角
     cases = [
         ("全部水平（伸直）", 0, 0, 0),
-        ("伸直抬 45°", 45, 45, 45),
+        ("三段一起抬 45°", 45, 45, 45),
         ("大臂 50° 前臂 -40° 末端 -100°", 50, -40, -100),
+        ("大臂 90° 前臂 90° 末端 90°", 90, 90, 90),
     ]
-    print("%-34s %-22s %-22s" % ("姿态", "URDF 算的 [J2,J3,J5]", "固件模型 [J2,J3,J5]"))
-    print("-" * 82)
+    print("%-32s %-24s %-24s" % ("姿态 [J2,J3,J5]", "URDF N·m", "固件模型 N·m"))
+    print("-" * 84)
+    worst = 0.0
     for name, a, b, c in cases:
-        # 关节角：J1=0, J2=a, J3=-(b-a) 因为 θB = θA - q3, J4=0, J5=c-b, J6=0
-        q1 = 0.0
-        q2 = math.radians(a)
-        q3 = math.radians(a - b)
-        q4 = 0.0
-        q5 = math.radians(c - b)
-        q6 = 0.0
-        tau = gravity_torque(links, chain, [q1, q2, q3, q4, q5, q6])
+        # URDF 里三个俯仰轴同向，仰角直接相加；固件的 g_sign_q3=-1 在这里换算掉
+        q = [0.0, math.radians(a), math.radians(b - a), 0.0, math.radians(c - b), 0.0]
+        q = q[:len(rev)]
+        tau, order, _, _ = gravity_torques(links, joints, q)
         fw = firmware_model(a, b, c)
-        print("%-34s %6.3f %7.3f %7.3f   %6.3f %7.3f %7.3f" % (
-            name, abs(tau[1]), abs(tau[2]), abs(tau[4]), *fw))
+        ur = [sgn[order[i]] * tau[order[i]] for i in (1, 2, 4)]
+        worst = max(worst, max(abs(u - f) for u, f in zip(ur, fw)))
+        print("%-32s %7.4f %7.4f %7.4f    %7.4f %7.4f %7.4f" % (name, *ur, *fw))
     print()
-    print("两列接近 => URDF 的关节位置/轴向/质量与固件模型一致")
-    print("差距大      => 改 URDF 里的 axis 符号或 origin，而不是改固件")
+    print("最大偏差 %.4f N·m" % worst)
+    print("偏差 ≈ 0 => URDF 的关节位置/轴向/质量与固件模型一致，可直接喂 Pinocchio 做正式辨识")
+    print("偏差明显 => 先查 URDF 的 origin/axis 和挂了哪段质量，不要动固件参数")
 
 
 if __name__ == "__main__":

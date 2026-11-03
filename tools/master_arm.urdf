@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  26 工程自定义控制器（主手）URDF —— 按"段"重挂质量版
+
+  和上一版的差别（上一版把 SW 的 link 质心直接抄进新链路，没做坐标换算）：
+    质量不再跟着 SW 的 Empty_Link 走，而是按 gravity_model.c 的三段刚体挂：
+      段A 0.3172 kg，质心在 J2 轴外 0.1417 m（大臂 + 肘电机，肘电机装在大臂远端）
+      段B 0.6227 kg，质心在 J3 轴外 0.0860 m（3轴架/垫 + 小臂 + 两个电机，含 J4 滚转）
+      段C 0.3446 kg，质心在 J5 轴外 0.0097 m（腕电机 + 末端件，含 J6 滚转）
+    另外两组（J1 电机 0.2772 + 打印座/J2 电机 0.2952）质心就在 J2 轴上，
+    水平力臂按 0 处理 —— SW 给的分别是 0.0001 / 0.0024 m，合计 0.007 N·m，
+    固件模型也不计，写进去只会让自检对不上。
+
+  关节类型（用户已确认，上一版这部分是对的，保留）：
+    J1 偏航（竖直）/ J2 俯仰 / J3 俯仰 / J4 滚转 / J5 俯仰 / J6 滚转
+  约定（与 Seeed reBot 官方 URDF 一致）：
+    世界系 Z 向上、g=(0,0,-9.80665)；axis 一律写 (0,0,1)，
+    靠 rpy 把子系的 +Z 转到该关节的真实转向：
+      偏航 → rpy 0（子系 Z 保持竖直）
+      俯仰 → 绕 X 转 ±90°（子系 Z 变水平）
+      滚转 → 绕 Y 转 +90°（子系 Z 变沿连杆轴）
+    q=0 时臂沿世界 −X 伸出。
+
+  ⚠ 关节角符号与固件不同，别直接混用：
+    URDF 里三个俯仰轴同向，仰角直接相加 → θB = θA + q3、θC = θB + q5；
+    固件因 J3 电机的接线方向取 g_sign_q3 = −1 → θB = θA − q3。
+    所以 q3_urdf = −q3_固件，J2/J5 两边同号。
+    check_urdf_gravity.py 里已按这个换算，直接拿两边的 q 对表会差一个符号。
+
+  自检（水平伸直位，应与 gravity_model.c 完全一致）：
+    python tools/check_urdf_gravity.py tools/master_arm.urdf
+      τ_J2 = 2.9420 N·m   (= K1+K2+K3 = 1.8637+1.0456+0.0328)
+      τ_J3 = 1.0784 N·m   (= K2+K3)
+      τ_J5 = 0.0328 N·m   (= K3)
+      总质量 2.0086 kg（和 SW 11-01 导出一致）
+      J4 = 0（质心正好落在滚转轴上，与固件 g_j4_gain=0 时的行为一致）
+    2026-11-03 跑过：四个姿态（0/45/50,-40,-100/90）最大偏差 0.0000 N·m，
+    越过 90° 后 cos 变号也和固件同步。
+
+  仍存的三处近似（不影响静重力矩，动/仿真要精确时再处理）：
+    1. 合并段（段B = SW Empty_Link4+5，段C = 6+7）的惯量只把对角项相加，
+       没做平行轴平移；静力学不看惯量。
+    2. J4/J5 都放在腕部同一点（固件只规定 J3→J5 = 0.154，J4 在这段之内，
+       沿臂的具体位置 CAD 没给）。
+    3. limit 的 effort/velocity 是上一版留的占位数，没按电机手册核过。
+-->
+<robot name="custroller_master">
+
+  <!-- ============ 基座（固定） ============ -->
+  <link name="base_link">
+    <inertial>
+      <origin xyz="-0.0036 0.0334 0" rpy="0 0 0"/>
+      <mass value="0.1517"/>
+      <inertia ixx="4.427e-4" ixy="0" ixz="0" iyy="8.751e-4" iyz="0" izz="4.398e-4"/>
+    </inertial>
+  </link>
+
+  <!-- ============ J1 偏航：绕竖直轴 ============ -->
+  <link name="link1">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.2772"/>
+      <inertia ixx="8.135e-5" ixy="0" ixz="0" iyy="1.135e-4" iyz="0" izz="8.130e-5"/>
+    </inertial>
+  </link>
+  <joint name="joint1" type="revolute">
+    <origin xyz="0 0 0.035" rpy="0 0 0"/>
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="28" velocity="8"/>
+  </joint>
+
+  <!-- ============ J2 肩部俯仰 ============ -->
+  <!-- link2 只装肩部组件（打印座 + J2 电机），质心在 J2 轴上 → 不出力矩 -->
+  <link name="link2">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.2952"/>
+      <inertia ixx="1.221e-4" ixy="0" ixz="0" iyy="9.323e-5" iyz="0" izz="9.066e-5"/>
+    </inertial>
+  </link>
+  <joint name="joint2" type="revolute">
+    <origin xyz="0 0 0.038" rpy="-1.5708 0 0"/>
+    <parent link="link1"/>
+    <child link="link2"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.8" upper="0.1" effort="28" velocity="8"/>
+  </joint>
+
+  <!-- 段A：大臂 + 肘电机。挂在 link2 下（跟着 J2 转），质心离 J2 轴 0.1417 -->
+  <link name="link_segA">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.3172"/>
+      <inertia ixx="9.00e-5" ixy="2.04e-7" ixz="9.22e-8" iyy="2.257e-4" iyz="-1.13e-7" izz="2.658e-4"/>
+    </inertial>
+  </link>
+  <joint name="fixed_segA" type="fixed">
+    <origin xyz="-0.1417 0 0" rpy="0 0 0"/>
+    <parent link="link2"/>
+    <child link="link_segA"/>
+  </joint>
+
+  <!-- ============ J3 肘部俯仰：LA = 0.150 ============ -->
+  <!-- link3 就是段B 这块刚体，质心在子系 −X 0.0860 → 离 J3 轴 0.0860 -->
+  <link name="link3">
+    <inertial>
+      <origin xyz="-0.0860 0 0" rpy="0 0 0"/>
+      <mass value="0.6227"/>
+      <inertia ixx="2.828e-4" ixy="0" ixz="0" iyy="2.214e-4" iyz="0" izz="1.853e-4"/>
+    </inertial>
+  </link>
+  <joint name="joint3" type="revolute">
+    <origin xyz="-0.150 0 0" rpy="0 0 0"/>
+    <parent link="link2"/>
+    <child link="link3"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-2.8" upper="0.1" effort="10" velocity="8"/>
+  </joint>
+
+  <!-- ============ J4 滚转：绕前臂轴线，本身不挂质量（属于段B） ============ -->
+  <link name="link4"/>
+  <joint name="joint4" type="revolute">
+    <origin xyz="-0.154 0 0" rpy="0 1.5708 0"/>
+    <parent link="link3"/>
+    <child link="link4"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="20"/>
+  </joint>
+
+  <!-- ============ J5 腕部俯仰 ============ -->
+  <!-- link5 就是段C 这块刚体，质心离 J5 轴只有 0.0097（腕电机压在轴上）
+       转过的 rpy 让子系 +X 仍沿臂方向，所以这个 −0.0097 是水平力臂 -->
+  <link name="link5">
+    <inertial>
+      <origin xyz="-0.0097 0 0" rpy="0 0 0"/>
+      <mass value="0.3446"/>
+      <inertia ixx="1.197e-4" ixy="0" ixz="0" iyy="1.120e-4" iyz="0" izz="1.343e-4"/>
+    </inertial>
+  </link>
+  <joint name="joint5" type="revolute">
+    <origin xyz="0 0 0" rpy="0 -1.5708 0"/>
+    <parent link="link4"/>
+    <child link="link5"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.6" upper="1.6" effort="10" velocity="20"/>
+  </joint>
+
+  <!-- ============ J6 腕部滚转：LC = 0.0348 处，末端件已并进段C ============ -->
+  <link name="link6"/>
+  <joint name="joint6" type="revolute">
+    <origin xyz="-0.0348 0 0" rpy="0 1.5708 0"/>
+    <parent link="link5"/>
+    <child link="link6"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-3.14" upper="3.14" effort="10" velocity="20"/>
+  </joint>
+
+</robot>
