@@ -26,19 +26,15 @@ volatile float g_grav_dir_j2 = 1.0f;
 volatile float g_grav_dir_j3 = -1.0f;    /* 必须 -1，见上面推导 */
 volatile float g_grav_dir_j5 = 1.0f;
 volatile float g_grav_dir_j4 = 1.0f;
-/* 补偿比例。2026-11-02 段参数换成 SolidWorks 质量属性反算的值之后，
-   J2/J3 都回到 1.00：原来 0.90 / 1.10 那 22% 的差不是"模型缺自由度"，
-   是 lc 和质量填错了（lcA 按 L/2 猜、mB/mC 偏大）。
-   核对见 tools/diag_horizontal.py：用电机真正出力的那 40% 行重解 K，
-   K1 差 0.3%、K2 差 1.5%。原来 J3 的有效输出 1.251×1.10=1.376，
-   实测只需要 ~1.05，一直在过补偿 30%。
-   J5 力矩仅 0.033 N·m（腕电机质心就压在 J5 轴上），与静摩擦同量级标不出来，关闭。 */
-/* 回归 1.00：tools/diag_horizontal.py 用 1149 行"电机确实在出力"的实测数据
-   独立解出 K1=1.870 / K2=1.061，与 CAD 反算的 1.864 / 1.046 差 0.3% / 1.5%
-   （RMSE 0.05 N·m，R²>0.99）。模型本身已经是准的，任何 ≠1 的 scale 都是过补。
-   曾经的 1.10 让 J3 多补 10%，手感上表现为往上顶。 */
-volatile float g_scale_j2 = 1.00f;
-volatile float g_scale_j3 = 1.00f;
+/* 补偿比例 = 手感整定值，不是模型误差的补丁。
+   纯重力模型给 J3 水平位 1.078 N·m，实机要 1.186 才"随动随停"，多出的 0.11 N·m
+   是摩擦和线缆拉力。diag_horizontal.py 拟合出 K2 只差 1.5%，说明的是重力项准，
+   不代表电机总输出该等于重力项。
+   ⚠ 2026-11-03 21:55 曾按那条理由把这里改成 1.00/1.00，实机肘部立刻变沉、停不住，
+     11-04 用户确认退回 1.02/1.10。以后要动这两个数，先上机试手感，别只看拟合。
+   J5 力矩仅 0.033 N·m（腕电机质心压在 J5 轴上），与静摩擦同量级，标不出来，关闭。 */
+volatile float g_scale_j2 = 1.02f;
+volatile float g_scale_j3 = 1.10f;
 volatile float g_scale_j4 = 1.0f;   /* J4 项模型里是 0，这个值暂时无效 */
 volatile float g_scale_j5 = 0.0f;   /* 关掉 J5 补偿 */
 /* 拖动阻尼 kd。kp=0 时没有位置刚度，稳态角速度 ≈ τe/kd：
