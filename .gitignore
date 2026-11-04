@@ -50,3 +50,8 @@ ExtDll.iex
 
 # ---- AI 助手的本地工作记录（不入库）----
 .workbuddy/
+
+# ---- 调试器 / 构建日志（不入库）----
+.zcode/
+MDK-ARM/build_log.txt
+tools/promo/

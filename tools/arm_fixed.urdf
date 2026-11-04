@@ -1,0 +1,395 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This URDF was automatically created by SolidWorks to URDF Exporter! Originally created by Stephen Brawner (brawner@gmail.com) 
+     Commit Version: 1.6.0-4-g7f85cfe  Build Version: 1.6.7995.38578
+     For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
+<robot
+  name="26工程电机自定义控制器.SLDASM">
+  <link
+    name="base_link">
+    <inertial>
+      <origin
+        xyz="-0.0033813 0.0094973 -1.0021E-06"
+        rpy="0 0 0" />
+      <mass
+        value="0.42895" />
+      <inertia
+        ixx="0.00052406"
+        ixy="-8.8701E-08"
+        ixz="7.3358E-08"
+        iyy="0.00098854"
+        iyz="-1.4338E-09"
+        izz="0.00052106" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link
+    name="Empty_Link1">
+    <inertial>
+      <origin
+        xyz="0.0024042 1.4486E-06 0.036737"
+        rpy="0 0 0" />
+      <mass
+        value="0.29522" />
+      <inertia
+        ixx="0.00012209"
+        ixy="-1.4396E-09"
+        ixz="3.064E-06"
+        iyy="9.3229E-05"
+        iyz="-7.343E-08"
+        izz="9.0659E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="2"
+    type="revolute">
+    <origin
+      xyz="-0.0033465 0 -0.025459"
+      rpy="3.1416 0 1.5708" />
+    <parent
+      link="base_link" />
+    <child
+      link="Empty_Link1" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.14"
+      upper="3.14"
+      effort="100"
+      velocity="-100" />
+  </joint>
+  <link
+    name="Empty_Link2">
+    <inertial>
+      <origin
+        xyz="-0.14169 6.5727E-05 0.027623"
+        rpy="0 0 0" />
+      <mass
+        value="0.31721" />
+      <inertia
+        ixx="8.9989E-05"
+        ixy="2.0394E-07"
+        ixz="9.2231E-08"
+        iyy="0.00022568"
+        iyz="-1.13E-07"
+        izz="0.00026583" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="3"
+    type="revolute">
+    <origin
+      xyz="0.025 0 0.038"
+      rpy="1.5708 0.47583 1.5708" />
+    <parent
+      link="Empty_Link1" />
+    <child
+      link="Empty_Link2" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="-3.14"
+      upper="3.14"
+      effort="100"
+      velocity="-100" />
+  </joint>
+  <link
+    name="Empty_Link3">
+    <inertial>
+      <origin
+        xyz="-0.033031 0.0014437 0.00015042"
+        rpy="0 0 0" />
+      <mass
+        value="0.2905" />
+      <inertia
+        ixx="8.9663E-05"
+        ixy="-9.3465E-07"
+        ixz="-1.7024E-07"
+        iyy="0.0001185"
+        iyz="2.8988E-06"
+        izz="9.0691E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link3.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="0.86667 0.9098 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="4"
+    type="revolute">
+    <origin
+      xyz="-0.15 0 -0.001"
+      rpy="1.9952 -1.5708 0" />
+    <parent
+      link="Empty_Link2" />
+    <child
+      link="Empty_Link3" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="-3.14"
+      upper="3.14"
+      effort="100"
+      velocity="0" />
+  </joint>
+  <link
+    name="Empty_Link4">
+    <inertial>
+      <origin
+        xyz="-0.056023 -3.699E-05 0.1155"
+        rpy="0 0 0" />
+      <mass
+        value="0.32618" />
+      <inertia
+        ixx="0.00016339"
+        ixy="-5.5205E-08"
+        ixz="2.0311E-06"
+        iyy="0.00013036"
+        iyz="-1.2279E-07"
+        izz="9.4387E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link4.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="5"
+    type="revolute">
+    <origin
+      xyz="-0.034 0.023376 0.0024116"
+      rpy="-1.468 0 0" />
+    <parent
+      link="Empty_Link3" />
+    <child
+      link="Empty_Link4" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="3.14"
+      upper="-3.14"
+      effort="100"
+      velocity="100" />
+  </joint>
+  <link
+    name="Empty_Link5">
+    <inertial>
+      <origin
+        xyz="-0.0022661 -1.4431E-06 0.0014223"
+        rpy="0 0 0" />
+      <mass
+        value="0.29647" />
+      <inertia
+        ixx="9.0885E-05"
+        ixy="7.343E-08"
+        ixz="-9.4719E-07"
+        iyy="9.1053E-05"
+        iyz="1.434E-09"
+        izz="0.00011946" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link5.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="6"
+    type="revolute">
+    <origin
+      xyz="0 0 0.1265"
+      rpy="-0.36705 0 3.1416" />
+    <parent
+      link="Empty_Link4" />
+    <child
+      link="Empty_Link5" />
+    <axis
+      xyz="1 0 0" />
+    <limit
+      lower="-3.14"
+      upper="3.14"
+      effort="100"
+      velocity="-100" />
+  </joint>
+  <link
+    name="Empty_Link6">
+    <inertial>
+      <origin
+        xyz="-6.6945E-09 -0.041752 0.054577"
+        rpy="0 0 0" />
+      <mass
+        value="0.04811" />
+      <inertia
+        ixx="2.8853E-05"
+        ixy="-9.2703E-12"
+        ixz="2.0349E-12"
+        iyy="8.1999E-06"
+        iyz="8.0655E-07"
+        izz="2.7572E-05" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link6.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://26工程电机自定义控制器.SLDASM/meshes/Empty_Link6.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="7"
+    type="revolute">
+    <origin
+      xyz="-0.004 0 0"
+      rpy="0 0 -3.127" />
+    <parent
+      link="Empty_Link5" />
+    <child
+      link="Empty_Link6" />
+    <axis
+      xyz="0 0 -1" />
+    <limit
+      lower="-3.14"
+      upper="3.14"
+      effort="100"
+      velocity="-100" />
+  </joint>
+</robot>
