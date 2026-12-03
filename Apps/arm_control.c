@@ -34,27 +34,57 @@ volatile uint8_t g_pose_hold_enable = 0;
 volatile ArmFaultSnapshot_t g_fault_snapshot;
 volatile float g_dbg_comp_scaled[2];
 volatile float g_dbg_hold_torque[2];
+volatile float g_dbg_hold_i[2];
 volatile float g_dbg_comp_target[2];
 volatile float g_dbg_torque_tracking[2];
 
 static const float TAU_LIMITS[6] = {1.5f, 4.2f, 1.8f, 1.5f, 1.0f, 0.8f};
-/* 软保持刚度。J2 在 thetaA≈270deg 附近是倒立摆：实测补偿斜率
-   dtau2/dtheta_A = -1.50 ~ -1.69 N·m/rad，即重力本身带 +1.5~1.7 的负刚度
-   （越过顶点就往 360deg 水平位滑）。纯前馈只能把这个斜坡抹到 ±0.1 N·m，
-   抹不平，所以必须用位置刚度把它压过去：净刚度 = HOLD_KP - 1.7。
-   8.0 手感太硬（推 5deg 就有 0.7 N·m 顶回来），8.0 -> 5.0 -> 3.5 逐级降：
-   3.5 的净刚度只有 +1.8，仍然为正（压得住倒立摆，只是回中慢），
-   推 5deg 的顶回力 0.31 N·m，接近"有点黏的零刚度"，示教手感可以接受。 */
-volatile float g_hold_kp[2] = {3.5f, 2.5f};
+/* 软保持刚度。J2 在 thetaA≈270deg（竖直位）附近最难受：这一段重力载荷
+   从 0 长到满量程，实测 dtau2/dtheta_A ≈ -1.5 ~ -1.7 N·m/rad。余弦前馈
+   的斜率与重力斜率相抵（这也是为什么不能靠调 g_scale 把它抹平），残下来
+   的是一段恒定偏置，而这段偏偏是"力臂最长、库仑摩擦最小"的地方：一点
+   偏置就能把它从 280deg 一路推到 360deg 的水平位（70 s 日志实测），中间
+   不会自己停 —— 这就是"往 360 度飘"。前馈抹不平，只能叠闭环位置刚度。
+   注意净刚度就是 kp 本身，不存在"kp 减去 1.7"这回事（早先那句是错的）。
+   调参历程 8.0 -> 5.0 -> 3.5 -> 2.0 -> 1.5，每次都是"推起来太硬"。
+   1.5 的推 5deg 顶回力只有 0.131 N·m，配合下面的拖动跟随，手感接近
+   "带一点回中的自由拖动"。刚度降下来后精度交给积分项（静态误差仍归零），
+   所以没必要为了准而硬。 */
+volatile float g_hold_kp[2] = {1.5f, 1.2f};
 /* 保持在位的阻尼。电机自带的 kd 吃的是未滤波速度，DM 静止时测速仍有
    ±0.2 rad/s 的量化跳变，kd 大了会变成力矩噪声，臂会抖。
    所以这几档阻尼走软件（下面 v_filt 先做 20 Hz 低通），电机 kd 仍用 g_drag_kd。
-   跟随 kp=3.5 重算：kd ≈ 2*sqrt(K*J)，K=1.8、J≈0.05 时 0.6，
-   取 0.50（zeta≈0.83）略欠阻尼，回中带一点过冲，手感"活"而不"黏"。 */
-volatile float g_hold_kd[2] = {0.50f, 0.35f};
-/* 保持力矩限幅同时决定"捕获窗口"：kp=3.5、限幅 1.2 N·m -> ±19.8deg。
-   太大就失去保护，太小则稍微一碰就饱和掉出去。 */
-volatile float g_hold_tau_limit[2] = {1.20f, 0.60f};
+   kd 按 kp 同步降：kp=1.5、J2≈0.05 kg·m^2 时临界阻尼要 2*sqrt(kp*J)≈0.55，
+   这里取 0.25 是**故意欠阻尼**（zeta≈0.46）。阻尼给足了会变"黏"，推的时候
+   手上能明显感觉到一层滞涩；欠一点反而像"活的"，回中时会轻微过冲但收得住。 */
+volatile float g_hold_kd[2] = {0.25f, 0.18f};
+/* 保持力矩限幅。它同时是"推起来有多硬"的硬上限：1.2 N·m 时相当于要举起
+   半个臂的重量才推得动，实测根本推不动。0.40 N·m 对应 kp=1.5 的 ±15.3deg
+   保持带，超出后由拖动跟随接管，不会顶死。 */
+volatile float g_hold_tau_limit[2] = {0.40f, 0.25f};
+/* 积分项：吃掉模型残余力矩，让静态误差归零。
+   P 项只能把残余折算成位置偏差（偏差 = 残余/kp）：kp 降到 1.5 以后，残余
+   0.25 N·m 会停在 9.5deg 的偏差上，表现就是"某些姿态会慢慢往下沉"。加积分
+   后不管模型差 0.1 还是 0.3 N·m，都会被积到刚好抵消，静态误差归零 —— 这也是
+   敢把 kp 一路降到 1.5 的原因：刚度只管稳，精度由 I 项兜。
+   ki 取 1.5：误差 2deg(0.035rad) 时每秒积 0.052 N·m，约 4 秒收敛。
+   积分限幅远小于力矩限幅，防止持续偏置把臂推走。 */
+volatile float g_hold_ki[2] = {1.5f, 1.0f};
+volatile float g_hold_i_limit[2] = {0.30f, 0.15f};
+/* 拖动跟随的门槛。固件没有"人正在拖"的输入，只能从状态推断：
+   误差已经超出保持带、而且臂确实在动 —— 那就是人在推，把目标点挪到
+   当前位置，别跟人较劲。松手后速度归零，目标就停在松手的地方。
+   注意两个条件必须同时成立：
+     - 只看速度不行：真失稳时臂也会动，跟着失稳方向跑就完了；
+     - 只看误差也不行：慢漂移的误差也会长大，那正好是积分该修的东西。
+   err 取 0.035 rad(2.0deg)：小于它按 P+I 正常纠（对应 kp=1.5 时 0.053 N·m
+   的顶回力，正常示教微调不会触发跟随）；大于它且速度够就是拖动。
+   speed 上限 0.8 rad/s，超过认为是跑飞而不是人手。 */
+volatile float g_hold_follow_err = 0.035f;
+volatile float g_hold_follow_speed = 0.10f;
+/* 控制周期 2 ms（见 Tasks/task_arm_control.c 的 control_period_ms）。
+   积分按固定 dt 累加，改控制周期必须同步改这里。 */
+static const float HOLD_DT = 0.002f;
 static const float HOLD_CAPTURE_SPEED = 0.10f;
 
 volatile uint16_t g_grav_stat = 0;
@@ -226,6 +256,9 @@ void Arm_Control_Loop(void)
     /* 软件阻尼用的低通速度。hold 关闭时 alpha=1，直接跟随，避免下次打开
        瞬间拿着一个几秒钟前的旧速度去出力矩。 */
     static float v_filt[2];
+    /* 积分器状态。必须在重新捕获时清零，否则会把上一次姿态攒下的积分
+       带过来，一开保持就被顶一下。 */
+    static float hold_i[2];
     uint8_t hold_requested = g_pose_hold_enable != 0;
     if (hold_requested && (!safety_ok || g_arm.mode != ARM_SYS_ZERO_FORCE ||
         !g_arm.is_online[1] || !g_arm.is_online[2] || !g_grav_enable ||
@@ -238,12 +271,18 @@ void Arm_Control_Loop(void)
             fabsf(g_arm.v[2]) <= HOLD_CAPTURE_SPEED) {
             hold_q[0] = g_arm.q[1];
             hold_q[1] = g_arm.q[2];
+            hold_i[0] = 0.0f;
+            hold_i[1] = 0.0f;
         } else {
             g_pose_hold_enable = 0;
             hold_requested = 0;
         }
     }
     hold_active = hold_requested;
+    if (!hold_active) {
+        hold_i[0] = 0.0f;
+        hold_i[1] = 0.0f;
+    }
     {
         /* 20 Hz 一阶低通：alpha = 1 - exp(-2*pi*20*0.002) ≈ 0.22 */
         const float vf_alpha = hold_active ? 0.22f : 1.0f;
@@ -292,12 +331,34 @@ void Arm_Control_Loop(void)
 
         if (i == 1 || i == 2) g_dbg_comp_scaled[i - 1] = comp_tor;
         if (hold_active && (i == 1 || i == 2)) {
-            /* 位置修正与重力前馈共用力矩限幅和斜坡。
-               P 项压住 J2 在 thetaA≈270deg 的负刚度，D 项用低通后的速度，
-               否则速度量化噪声会被 kd=1.1 放大成 ±0.22 N·m 的抖动。 */
+            /* 拖动跟随：误差超出保持带 + 臂确实在动 -> 认定是人在拖，
+               把目标点挪到当前位置（清零积分），这样推起来是零阻力的，
+               松手瞬间目标就停在松手的位置。 */
+            const float vs = fabsf(v_filt[i - 1]);
+            if (fabsf(hold_q[i - 1] - g_arm.q[i]) > g_hold_follow_err &&
+                vs > g_hold_follow_speed && vs < 0.80f) {
+                hold_q[i - 1] = g_arm.q[i];
+                hold_i[i - 1] = 0.0f;
+            }
+
+            /* P 项压住 J2 在 thetaA≈270deg 的负刚度，D 项用低通后的速度，
+               否则速度量化噪声会被 kd 放大成力矩抖动。
+               I 项负责吃掉模型残余，让静态误差归零；拖动中或 P 已饱和时
+               不积分，避免 windup。 */
             const float error = hold_q[i - 1] - g_arm.q[i];
             const float limit = g_hold_tau_limit[i - 1];
-            float hold_torque = g_hold_kp[i - 1] * error - g_hold_kd[i - 1] * v_filt[i - 1];
+            const float p_term = g_hold_kp[i - 1] * error;
+            const float d_term = g_hold_kd[i - 1] * v_filt[i - 1];
+
+            if (fabsf(v_filt[i - 1]) < 0.15f &&
+                fabsf(p_term + hold_i[i - 1]) < limit) {
+                float integ = hold_i[i - 1] + g_hold_ki[i - 1] * error * HOLD_DT;
+                integ = Math_Clamp(integ, -g_hold_i_limit[i - 1], g_hold_i_limit[i - 1]);
+                hold_i[i - 1] = integ;
+            }
+            g_dbg_hold_i[i - 1] = hold_i[i - 1];
+
+            float hold_torque = p_term + hold_i[i - 1] - d_term;
             hold_torque = Math_Clamp(hold_torque, -limit, limit);
             g_dbg_hold_torque[i - 1] = hold_torque;
             comp_tor += hold_torque;
