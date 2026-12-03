@@ -52,11 +52,17 @@ void MX_GPIO_Init(void)
   __HAL_RCC_GPIOE_CLK_ENABLE();
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
-  /*Configure GPIO pin : GRIP_BTN_Pin */
-  GPIO_InitStruct.Pin = GRIP_BTN_Pin;
+  /*Configure GPIO pins : HOME_BTN_Pin STOW_BTN_Pin */
+  GPIO_InitStruct.Pin = HOME_BTN_Pin|STOW_BTN_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_PULLDOWN;
-  HAL_GPIO_Init(GRIP_BTN_GPIO_Port, &GPIO_InitStruct);
+  HAL_GPIO_Init(GPIOH, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : ORE_BTN_Pin GRIP_BTN_Pin */
+  GPIO_InitStruct.Pin = ORE_BTN_Pin|GRIP_BTN_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(GPIOD, &GPIO_InitStruct);
 
 }
 

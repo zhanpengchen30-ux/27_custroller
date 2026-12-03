@@ -23,6 +23,9 @@
 
     python tools/diag_horizontal.py            # 用 tools/data/raw.csv
     python tools/diag_horizontal.py 别的.csv
+
+⚠ tools/data/raw.csv 是 26 版旧臂采的，换 27 版主手后必须重新采集；
+  否则这里的"实测 vs 预测"对比没有意义（旧力矩 2~3 N·m，新臂约 1.4406 N·m）。
 """
 import csv
 import math
@@ -33,12 +36,14 @@ RAW = r"D:\DM-program\27_custroller\tools\data\raw.csv"
 Q4_LIM = 0.15       # |q4| 超标的行剔掉：滚转会把质量转出臂平面，污染平面模型
 TOL = 0.15          # "吻合"容差，N·m
 DEAD = 0.30         # 超过这个偏差算电机未出力/外力干扰
-DIR_J3 = -1.0       # g_grav_dir_j3：J3 的实测力矩和模型反号
+DIR_J3 = -1.0       # g_grav_dir_j3：重新拆装/标零后实机翻转为 -1
 
-# 与 gravity_model.c 保持一致
-SEG = {"mA": 0.3172, "LA": 0.1500, "lcA": 0.1417,
-       "mB": 0.6227, "LB": 0.1540, "lcB": 0.0860,
-       "mC": 0.3446, "LC": 0.0348, "lcC": 0.0097}
+# 与 gravity_model.c 保持一致（2026-11-28 实测称重）
+# 段A=1.640-1.2585=0.3815 kg；段B=1.2585-0.370=0.8885 kg；
+# 随 J5 输出轴转动的 0.370 kg 归段C，质心距离用 CAD 投影。
+SEG = {"mA": 0.3815, "LA": 0.1500, "lcA": 0.1233,
+       "mB": 0.8885, "LB": 0.1940, "lcB": 0.0860,
+       "mC": 0.3700, "LC": 0.0070, "lcC": -0.0055}
 
 
 def solve(A, y):
@@ -85,7 +90,7 @@ def main():
     span = rec[-1]["t"] - rec[0]["t"]
     print("%s\n  %d 行, %.0f s, %.1f Hz" % (path, len(rec), span, (len(rec) - 1) / span))
     print("  CAD/SW 系数  K1=%.3f  K2=%.3f  K3=%.3f N·m" % (K1, K2, K3))
-    print("  满值力矩     J2=%.3f/3.8   J3=%.3f/1.8   J5=%.3f/1.0"
+    print("  满值力矩     J2=%.3f   J3=%.3f   J5=%.4f N·m"
           % (K1 + K2 + K3, K2 + K3, K3))
 
     use = [x for x in rec if abs(x["q"][3]) < Q4_LIM]

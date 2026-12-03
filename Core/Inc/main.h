@@ -57,6 +57,12 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define HOME_BTN_Pin GPIO_PIN_11
+#define HOME_BTN_GPIO_Port GPIOH
+#define STOW_BTN_Pin GPIO_PIN_10
+#define STOW_BTN_GPIO_Port GPIOH
+#define ORE_BTN_Pin GPIO_PIN_15
+#define ORE_BTN_GPIO_Port GPIOD
 #define GRIP_BTN_Pin GPIO_PIN_14
 #define GRIP_BTN_GPIO_Port GPIOD
 

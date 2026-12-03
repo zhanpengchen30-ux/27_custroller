@@ -54,7 +54,9 @@ void MX_CAN2_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN CAN2_Init 2 */
-
+  /* NART：断电/掉线的节点不 ACK，自动重传会一直占住邮箱并刷错误帧，
+     最终把整条总线拖死。关节指令 500 Hz 连续下发，丢一帧由下一帧补上。 */
+  SET_BIT(hcan2.Instance->MCR, CAN_MCR_NART);
   /* USER CODE END CAN2_Init 2 */
 
 }

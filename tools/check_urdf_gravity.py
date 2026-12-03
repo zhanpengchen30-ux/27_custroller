@@ -17,7 +17,9 @@
 
 用法：
     python tools/check_urdf_gravity.py tools/master_arm.urdf
-水平伸直位应得 τ_J2=2.9420 / τ_J3=1.0783 / τ_J5=0.0328，总质量 2.0086 kg。
+27 版单臂（2026-11-28 实测称重）水平伸直位应得
+    力矩幅值 J2≈3.746 / J3≈1.433 / J5≈0.020 N·m，活动质量 1.640 kg。
+（CAD 原始 1.4406 / 0.5247、旧臂 2.9420 / 1.0783 均已作废。）
 """
 import math
 import re
@@ -26,12 +28,26 @@ import sys
 G = 9.80665
 
 # 固件 gravity_model.c 的段参数（kg / m），与 tools/master_arm.urdf 必须一一对应
+# 2026-11-28 起：27 版单臂"单臂自定义控制器11"，由 tools/sw_segments.py 从新 CAD 反算
+#
+# ★ 2026-11-28 实测称重：J2 以上 1.640 kg、J3 以上 1.2585 kg；
+#   J5 输出侧的 J6 电机 0.370 kg 归段C，段B 扣除这部分后为 0.8885 kg。
+#   URDF 里仍保留 CAD 原始质量，因此 DENSITY_FIX 设为 1.0，避免重复放大。
+#   下面的 m / lc 必须与 Algorithm/gravity_model.c 同步，否则会报假偏差。
+DENSITY_FIX = 1.0
 SEG = {
-    "A": dict(m=0.3172, L=0.1500, lc=0.1417),
-    "B": dict(m=0.6227, L=0.1540, lc=0.0860),
-    "C": dict(m=0.3446, L=0.0348, lc=0.0097),
+    "A": dict(m=0.3815, L=0.1500, lc=0.1233),   # 1.640 - 1.2585
+    "B": dict(m=0.8885, L=0.1940, lc=0.0860),
+    "C": dict(m=0.3700, L=0.0070, lc=-0.0055),  # J6 电机，质心用 CAD 投影
 }
+# URDF 仍保留 CAD 原始质量；这里按 link 名替换成实测分段质量，
+# 避免用一个统一密度系数把三段同时放大（三段实测倍率并不相同）。
+MEASURED_MASS = {"link_segA": SEG["A"]["m"], "link3": SEG["B"]["m"],
+                 "link5": SEG["C"]["m"]}
 # 固件的仰角符号：θA=q2，θB=θA+g_sign_q3·q3，θC=θB+g_sign_q5·q5
+# 沿用 26 版臂已验证值（两版 DIRS 相同）。
+# 注意：arm_control.c 的 g_grav_dir_j3 在 2026-11-28 重新拆装/标零后为 -1，
+# 与 g_sign_q3 不是同一层；另有 g_grav_sign=-1 总闸。
 SIGN_Q3, SIGN_Q5 = -1.0, +1.0
 
 
@@ -53,7 +69,8 @@ def load_urdf(path):
             links[name] = (0.0, (0.0, 0.0, 0.0))
             continue
         ib = im.group(1)
-        mass = float(re.search(r'<mass\s+value="([^"]+)"', ib).group(1))
+        raw_mass = float(re.search(r'<mass\s+value="([^"]+)"', ib).group(1))
+        mass = MEASURED_MASS.get(name, raw_mass * DENSITY_FIX)
         om = re.search(r"<origin([^/>]*)/?>", ib)
         com = _nums(om.group(1), "xyz", (0.0, 0.0, 0.0)) if om else (0.0, 0.0, 0.0)
         links[name] = (mass, com)
@@ -172,6 +189,7 @@ def gravity_torques(links, joints, q_rev):
 def firmware_model(thA, thB, thC):
     """gravity_model.c 的三段模型，逐字对应 Arm_CalcGravityTorque"""
     A, B, C = SEG["A"], SEG["B"], SEG["C"]
+
     cA, cB, cC = (math.cos(math.radians(x)) for x in (thA, thB, thC))
     t2 = G * (A["m"] * A["lc"] * cA
               + B["m"] * (A["L"] * cA + B["lc"] * cB)
@@ -203,19 +221,28 @@ def main():
     print()
 
     # URDF 的力矩符号跟着世界系轴走，固件的跟着电机方向约定走，两边可能整体差一个
-    # 符号。用水平伸直位把每个关节的符号对齐一次，之后比带符号的值，这样越过
-    # 90° 后 cos 变号的行为也一起在检查里，不会被 abs() 抹平。
+    # 符号。用【水平伸直位固件模型的符号】当参考来对齐，而不是一律翻成正数：
+    # 27 版段C 的 lc 是负的，J5 水平位本来就该是负力矩，硬翻正会掩盖符号错误。
     tau0, order, _, _ = gravity_torques(links, joints, [0.0] * len(rev))
+    fw0 = firmware_model(0, 0, 0)
     sgn = {}
-    for jn in order:
-        sgn[jn] = 1.0 if tau0[jn] >= 0 else -1.0
+    ref_by_idx = {1: fw0[0], 2: fw0[1], 4: fw0[2]}  # URDF joint1..6 中的位置
+    for k, jn in enumerate(order):
+        ref = ref_by_idx.get(k, 0.0)
+        sgn[jn] = 1.0 if (tau0[jn] >= 0) == (ref >= 0) else -1.0
 
     # 姿态用三段仰角 θA/θB/θC 描述，再各自换算成 URDF 和固件的关节角
     cases = [
         ("全部水平（伸直）", 0, 0, 0),
         ("三段一起抬 45°", 45, 45, 45),
-        ("大臂 50° 前臂 -40° 末端 -100°", 50, -40, -100),
-        ("大臂 90° 前臂 90° 末端 90°", 90, 90, 90),
+        ("大臂 50° 前臂 -40° 末端 -75°", 50, -40, -75),
+        ("大臂 75° 前臂 60° 末端 30°", 75, 60, 30),
+        ("过竖直前 89.9°", 89.9, 89.9, 89.9),
+        ("竖直 90°", 90, 90, 90),
+        ("过竖直后 90.1°", 90.1, 90.1, 90.1),
+        ("全部向另一侧水平", -180, -180, -180),
+        ("截图姿态", -176.54, -176.97, -182.23),
+        ("大臂竖直而小臂弯折", 90, 50, 40),
     ]
     print("%-32s %-24s %-24s" % ("姿态 [J2,J3,J5]", "URDF N·m", "固件模型 N·m"))
     print("-" * 84)
@@ -233,6 +260,8 @@ def main():
     print("最大偏差 %.4f N·m" % worst)
     print("偏差 ≈ 0 => URDF 的关节位置/轴向/质量与固件模型一致，可直接喂 Pinocchio 做正式辨识")
     print("偏差明显 => 先查 URDF 的 origin/axis 和挂了哪段质量，不要动固件参数")
+    print("注意：master_arm.urdf 是平面简化模型，未包含段B 约 46.9 mm 横向偏置；")
+    print("      真实 CAD 的 J4 重力矩不为 0，当前固件该部分保持关闭。")
 
 
 if __name__ == "__main__":
