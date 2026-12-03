@@ -38,8 +38,23 @@ volatile float g_dbg_comp_target[2];
 volatile float g_dbg_torque_tracking[2];
 
 static const float TAU_LIMITS[6] = {1.5f, 4.2f, 1.8f, 1.5f, 1.0f, 0.8f};
-static const float HOLD_KP[2] = {4.0f, 3.0f};
-static const float HOLD_TAU_LIMITS[2] = {0.60f, 0.35f};
+/* 软保持刚度。J2 在 thetaA≈270deg 附近是倒立摆：实测补偿斜率
+   dtau2/dtheta_A = -1.50 ~ -1.69 N·m/rad，即重力本身带 +1.5~1.7 的负刚度
+   （越过顶点就往 360deg 水平位滑）。纯前馈只能把这个斜坡抹到 ±0.1 N·m，
+   抹不平，所以必须用位置刚度把它压过去：净刚度 = HOLD_KP - 1.7。
+   8.0 手感太硬（推 5deg 就有 0.7 N·m 顶回来），8.0 -> 5.0 -> 3.5 逐级降：
+   3.5 的净刚度只有 +1.8，仍然为正（压得住倒立摆，只是回中慢），
+   推 5deg 的顶回力 0.31 N·m，接近"有点黏的零刚度"，示教手感可以接受。 */
+volatile float g_hold_kp[2] = {3.5f, 2.5f};
+/* 保持在位的阻尼。电机自带的 kd 吃的是未滤波速度，DM 静止时测速仍有
+   ±0.2 rad/s 的量化跳变，kd 大了会变成力矩噪声，臂会抖。
+   所以这几档阻尼走软件（下面 v_filt 先做 20 Hz 低通），电机 kd 仍用 g_drag_kd。
+   跟随 kp=3.5 重算：kd ≈ 2*sqrt(K*J)，K=1.8、J≈0.05 时 0.6，
+   取 0.50（zeta≈0.83）略欠阻尼，回中带一点过冲，手感"活"而不"黏"。 */
+volatile float g_hold_kd[2] = {0.50f, 0.35f};
+/* 保持力矩限幅同时决定"捕获窗口"：kp=3.5、限幅 1.2 N·m -> ±19.8deg。
+   太大就失去保护，太小则稍微一碰就饱和掉出去。 */
+volatile float g_hold_tau_limit[2] = {1.20f, 0.60f};
 static const float HOLD_CAPTURE_SPEED = 0.10f;
 
 volatile uint16_t g_grav_stat = 0;
@@ -208,6 +223,9 @@ void Arm_Control_Loop(void)
 
     static uint8_t hold_active = 0;
     static float hold_q[2];
+    /* 软件阻尼用的低通速度。hold 关闭时 alpha=1，直接跟随，避免下次打开
+       瞬间拿着一个几秒钟前的旧速度去出力矩。 */
+    static float v_filt[2];
     uint8_t hold_requested = g_pose_hold_enable != 0;
     if (hold_requested && (!safety_ok || g_arm.mode != ARM_SYS_ZERO_FORCE ||
         !g_arm.is_online[1] || !g_arm.is_online[2] || !g_grav_enable ||
@@ -226,6 +244,13 @@ void Arm_Control_Loop(void)
         }
     }
     hold_active = hold_requested;
+    {
+        /* 20 Hz 一阶低通：alpha = 1 - exp(-2*pi*20*0.002) ≈ 0.22 */
+        const float vf_alpha = hold_active ? 0.22f : 1.0f;
+        for (int i = 0; i < 2; i++) {
+            v_filt[i] += vf_alpha * (g_arm.v[i + 1] - v_filt[i]);
+        }
+    }
     for (int i = 0; i < 2; i++) {
         g_dbg_comp_scaled[i] = 0.0f;
         g_dbg_hold_torque[i] = 0.0f;
@@ -267,10 +292,13 @@ void Arm_Control_Loop(void)
 
         if (i == 1 || i == 2) g_dbg_comp_scaled[i - 1] = comp_tor;
         if (hold_active && (i == 1 || i == 2)) {
-            /* 位置修正与重力前馈共用力矩限幅和斜坡。 */
+            /* 位置修正与重力前馈共用力矩限幅和斜坡。
+               P 项压住 J2 在 thetaA≈270deg 的负刚度，D 项用低通后的速度，
+               否则速度量化噪声会被 kd=1.1 放大成 ±0.22 N·m 的抖动。 */
             const float error = hold_q[i - 1] - g_arm.q[i];
-            const float limit = HOLD_TAU_LIMITS[i - 1];
-            const float hold_torque = Math_Clamp(HOLD_KP[i - 1] * error, -limit, limit);
+            const float limit = g_hold_tau_limit[i - 1];
+            float hold_torque = g_hold_kp[i - 1] * error - g_hold_kd[i - 1] * v_filt[i - 1];
+            hold_torque = Math_Clamp(hold_torque, -limit, limit);
             g_dbg_hold_torque[i - 1] = hold_torque;
             comp_tor += hold_torque;
         }
