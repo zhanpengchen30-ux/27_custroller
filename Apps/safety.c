@@ -1,18 +1,16 @@
 #include "safety.h"
 
 #define TIMEOUT_THRESHOLD_MS 200
-#define OVERTEMP_TRIP_C       85.0f
-#define OVERTEMP_RELEASE_C    80.0f
-#define RECOVERY_GOOD_FRAMES  50
+#define RECOVERY_GOOD_CYCLES 50
 
 volatile ArmSafetyDiag_t g_safety_diag;
 
-/* 单轴掉线只停该轴，其余轴继续补偿；只有过温才整臂停。
-   返回值 0 表示整臂停止（过温或过温恢复等待）。 */
+/* 正常运行时单轴掉线只停该轴。过温进入急停后，整臂保持零力，
+   直到冷却且连续 50 拍全轴在线。期间任一轴掉线都会重置恢复计数。 */
 uint8_t Safety_CheckArm(ArmState_t *arm)
 {
     static uint8_t overtemp_latch = 0;
-    static uint16_t all_ok_frames = 0;
+    static uint16_t all_ok_cycles = 0;
 
     g_safety_diag.offline_mask = 0;
     g_safety_diag.hot_mask = 0;
@@ -26,13 +24,15 @@ uint8_t Safety_CheckArm(ArmState_t *arm)
         } else {
             arm->is_online[i] = 1;
         }
-        if (arm->motors[i].t_mos > OVERTEMP_TRIP_C ||
-            arm->motors[i].t_rotor > OVERTEMP_TRIP_C)
-            g_safety_diag.hot_mask |= (1u << i);
+        const float mos = arm->motors[i].t_mos;
+        const float rotor = arm->motors[i].t_rotor;
+        const float motor_temp = (mos > rotor) ? mos : rotor;
+        g_safety_diag.motor_temp_c[i] = motor_temp;
+        if (motor_temp > OVERTEMP_TRIP_C) g_safety_diag.hot_mask |= (1u << i);
     }
 
     g_safety_diag.reason = 0;
-    if (HAL_GetTick() < 2500) {
+    if (arm->mode == ARM_SYS_INIT && HAL_GetTick() < 2500) {
         g_safety_diag.reason = 1;
         return 1;
     }
@@ -42,8 +42,7 @@ uint8_t Safety_CheckArm(ArmState_t *arm)
     } else if (overtemp_latch) {
         uint8_t cool = 1;
         for (int i = 0; i < 6; i++) {
-            if (arm->motors[i].t_mos > OVERTEMP_RELEASE_C ||
-                arm->motors[i].t_rotor > OVERTEMP_RELEASE_C) {
+            if (g_safety_diag.motor_temp_c[i] > OVERTEMP_RELEASE_C) {
                 cool = 0;
                 break;
             }
@@ -53,23 +52,20 @@ uint8_t Safety_CheckArm(ArmState_t *arm)
     if (overtemp_latch) {
         g_safety_diag.reason = 3;
         arm->mode = ARM_SYS_EMERGENCY;
-        all_ok_frames = 0;
+        all_ok_cycles = 0;
         return 0;
     }
 
-    if (g_safety_diag.offline_mask) {
-        g_safety_diag.reason = 2;
-        all_ok_frames = 0;
-        return 1;
-    }
-
-    if (all_ok_frames < RECOVERY_GOOD_FRAMES) all_ok_frames++;
     if (arm->mode == ARM_SYS_EMERGENCY) {
-        if (all_ok_frames < RECOVERY_GOOD_FRAMES) {
+        if (g_safety_diag.offline_mask) all_ok_cycles = 0;
+        else all_ok_cycles++;
+        if (all_ok_cycles < RECOVERY_GOOD_CYCLES) {
             g_safety_diag.reason = 4;
             return 0;
         }
+        all_ok_cycles = 0;
         arm->mode = ARM_SYS_ZERO_FORCE;
     }
+    if (g_safety_diag.offline_mask) g_safety_diag.reason = 2;
     return 1;
 }

@@ -8,13 +8,15 @@ extern volatile uint32_t zigbee_tx_ok_cnt;
 extern volatile uint32_t zigbee_tx_err_cnt;
 extern volatile uint32_t zigbee_rx_err_cnt;
 extern volatile uint32_t zigbee_frame_err_cnt;
+extern volatile uint32_t zigbee_event_drop_cnt; /* 四槽事件队列已满，未入队的事件数。 */
+extern volatile uint32_t zigbee_event_expired_cnt; /* 等待反馈恢复时超过 300 ms 的事件数。 */
 extern volatile uint32_t custom_ctrl_rx_byte_cnt;
 extern volatile uint32_t custom_ctrl_valid_frame_cnt;
 extern volatile uint8_t custom_ctrl_rx_raw[15];
 extern volatile uint32_t zb_tx_gap_max_ms;
 
-/* 夹爪按键 PD14：g_grip_cmd 现在只是本地镜像(0=张开 1=闭合)，供 Watch 观察，
-   不再放进帧。每当它翻转(0↔1)就发一个 action=4(GRIP) 事件，从手收到后自行翻转夹爪。
+/* 夹爪按键 PD14：g_grip_cmd 是已提交给 UART 的动作镜像(0=张开 1=闭合)，供 Watch 观察。
+   从手收到 action=4 后自行翻转夹爪。
    g_grip_toggle_mode：2 = 自锁按键每个边沿翻转(默认)；
                        1 = 点动按键，只在按下沿翻转；
                        0 = 点动，按住合/松开开(镜像跟随电平，两个边沿各发一次事件)。
@@ -40,8 +42,12 @@ extern volatile uint32_t g_home_press_cnt;
 extern volatile uint32_t g_ore_press_cnt;
 
 /* Watch 调试命令码：0 跟随 / 1 工作位 / 2 取矿位，放进帧 active 的 bit1~2。
-   正常为 0；非 0 时强制 deadman=1。按键不再写它。 */
+   只有零力模式且全轴反馈有效时发送。 */
 extern volatile uint8_t  g_deploy_step;
+
+/* 默认开启。建立跟随后，单轴反馈失效时保持 deadman，冻结该轴的发送角。
+   写 0 恢复全轴反馈门控。急停或多轴失效时释放跟随。 */
+extern volatile uint8_t  g_match_force_enable;
 
 /* 发帧周期（ms）。10 = 100Hz（默认）；20 = 50Hz，可显著降低无线链路负载。
    注意：改这里要同步从手 27_Level Four 的 Modules/arm.c 里两个宏：
@@ -76,7 +82,7 @@ void Zigbee_Init(void);
    只用于初始化/调试，不要在控制任务里调用；控制任务走 Zigbee_SendJoints（中断发送）。 */
 void Zigbee_Send(uint8_t *data, uint8_t len);
 
-/* 转发自定义控制器的关节目标角度给从手 Zigbee */
+/* 发送主手关节角和按键事件，并按比赛使能和安全状态处理反馈失效。 */
 void Zigbee_SendJoints(void);
 
 /* 收到的数据回调（在中断里调用） */

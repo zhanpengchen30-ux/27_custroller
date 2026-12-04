@@ -12,6 +12,8 @@ volatile float g_grav_dir_j3 = -1.0f;
 volatile float g_grav_dir_j5 = 1.0f;
 volatile float g_grav_dir_j4 = 1.0f;
 volatile float g_scale_j2 = 0.87f;
+/* 置 0 可在同一版固件上对照原前馈。 */
+volatile uint8_t g_j2_pose_trim_enable = 1;
 /* J3：1.10 在肘深翻区（thetaB≈193deg，tau3=-1.43 N·m）过补 0.124 N·m（8.7%），
    整条臂被自己的补偿推着往翻的方向跑。降到 1.05 后该点残差约 +0.05。
    注意 J3 的模型形状仍有缺陷：thetaB=193 与 292 两点隐含增益差 20%
@@ -128,6 +130,24 @@ volatile float g_dbg_tau_cmd_j2 = 0.0f;
 volatile float g_dbg_tau_cmd_j3 = 0.0f;
 volatile float g_dbg_tau_cmd_j5 = 0.0f;
 
+/* 使用本次标定的连续角度坐标。离开实测带后用 10° 平滑过渡到零。 */
+static float J2_TrimWeight(float delta_deg, float full_width_from_center_deg)
+{
+    const float w = Math_Clamp(1.0f - (fabsf(delta_deg) - full_width_from_center_deg) * 0.1f,
+                               0.0f, 1.0f);
+    return w * w * (3.0f - 2.0f * w);
+}
+
+static float J2_LocalTrim(float a_deg, float b_deg, float c_deg)
+{
+    /* 226.9~241.2° 的同类肘腕姿态实测差 +0.13~+0.18 N·m。
+       0.115 是模型坐标的试补量，经过 J2 的 0.87 比例后约 +0.10 N·m。 */
+    const float shoulder = J2_TrimWeight(a_deg - 234.0f, 8.0f);
+    const float elbow = J2_TrimWeight((b_deg - a_deg) - 132.0f, 4.0f);
+    const float wrist = J2_TrimWeight((c_deg - b_deg) - 78.0f, 4.0f);
+    return 0.115f * shoulder * elbow * wrist;
+}
+
 void Arm_Control_Init(void)
 {
     Arm_State_Init();
@@ -136,6 +156,7 @@ void Arm_Control_Init(void)
 void Arm_Control_Loop(void)
 {
     g_loop_cnt++;
+    const uint8_t safety_ok = Safety_CheckArm(&g_arm) && g_arm.mode != ARM_SYS_EMERGENCY;
     Joint_UpdateState(g_arm.motors, g_arm.q, g_arm.v);
 
     static float calib_hold[6] = {0};
@@ -165,7 +186,6 @@ void Arm_Control_Loop(void)
     g_dbg_err_j3 = g_grav_dir_j3 * g_arm.motors[2].tor - g_arm.tau_gravity[2];
     g_dbg_err_j5 = g_grav_dir_j5 * g_arm.motors[4].tor - g_arm.tau_gravity[4];
 
-    const uint8_t safety_ok = Safety_CheckArm(&g_arm);
     const uint8_t any_offline = g_safety_diag.offline_mask != 0;
     static uint8_t prev_safety_ok = 1;
     static uint8_t prev_any_offline = 1;   /* 上电时全部未回帧，不记为掉线事件 */
@@ -315,7 +335,14 @@ void Arm_Control_Loop(void)
         g_arm.motors[i].kd = ((g_calib_kp > 0.0f) && (i == 1 || i == 2)) ? g_calib_kd
                            : ((i == 3) ? g_j4_kd : g_drag_kd);
 
-        float comp_tor = (g_grav_enable && g_calib_kp <= 0.0f) ? g_arm.tau_gravity[i] : 0.0f;
+        float comp_tor = 0.0f;
+        if (g_grav_enable && g_calib_kp <= 0.0f) {
+            comp_tor = g_arm.tau_gravity[i];
+            if (i == 1 && g_j2_pose_trim_enable && g_arm.mode == ARM_SYS_ZERO_FORCE &&
+                g_arm.is_online[2] && g_arm.is_online[4]) {
+                comp_tor += J2_LocalTrim(g_thA_deg, g_thB_deg, g_thC_deg);
+            }
+        }
         comp_tor *= thermal_scale[i];
         if (i == 1) {
             comp_tor *= g_grav_dir_j2 * g_scale_j2;
