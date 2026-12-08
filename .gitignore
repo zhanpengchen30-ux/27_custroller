@@ -48,6 +48,9 @@ JLinkLog.txt
 # ---- Keil 机器相关插件状态 ----
 ExtDll.iex
 
+# ---- 编译时每次都会变的锁文件（曾被误跟踪，导致每次提交都带一条噪音）----
+MDK-ARM/.vscode/uv4.log.lock
+
 # ---- AI 助手的本地工作记录（不入库）----
 .workbuddy/
 
