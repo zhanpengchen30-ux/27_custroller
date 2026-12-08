@@ -58,3 +58,21 @@ MDK-ARM/.vscode/uv4.log.lock
 .zcode/
 MDK-ARM/build_log.txt
 tools/promo/
+
+# ---- AI 助手的临时工作目录（与 .workbuddy 同类，不入库）----
+.agents/
+MDK-ARM/.agents/
+
+# ---- Python 缓存（tools/ 下的小脚本会生成）----
+__pycache__/
+*.pyc
+
+# ---- 探针采样记录（每次调试都会变，只在本机留档）----
+emberprobe-live-*.csv
+
+# ---- 临时导出目录 ----
+exports/
+
+# ---- MDK-ARM 下由插件生成的日志，配置 json 仍入库 ----
+MDK-ARM/.vscode/*.log
+MDK-ARM/.vscode/*.lock

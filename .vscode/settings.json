@@ -1,0 +1,4 @@
+{
+    "emberprobe.sampleFrequencyHz": 30,
+    "emberprobe.cmsisDapQuirk": "auto"
+}
