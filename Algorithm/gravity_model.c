@@ -4,22 +4,31 @@
 #define G_CONST 9.80665f
 
 /* 集总重力参数，单位 kg·m，静态标定直接改这三个数：
-   τ2/g = K1·cosθA + K2·cosθB + K3·cosθC
+   τ2/g = K1·cosθA + K2_j2·cosθB + K3_j2·cosθC
    τ3/g =              K2·cosθB + K3·cosθC
-   K1 = m_A·lc_A + (m_B+m_C)·L_A = 0.2358
-   K2 = m_B·lc_B + m_C·L_B       = 0.1482
-   K3 = m_C·lc_C                 = -0.0020
-   K3 含 J6 电机 370 g；对 J2/J3 影响 <0.05 N·m。 */
-volatile float g_K1 = 0.2358f;
-volatile float g_K2 = 0.1482f;
-volatile float g_K3 = -0.0020f;
+   K1 = m_A·lc_A + (m_B+m_C)·L_A
+   K2 = m_B·lc_B + m_C·L_B
+   K3 = m_C·lc_C                 （含 J6 电机 370 g；对 J2/J3 影响 <0.05 N·m）
+
+   J2 为什么单独一套 K2_j2/K3_j2：
+   J2 与 J3 共用 K2/K3 时，35 个 kp 锁位测点无法同时拟合好——J2 的残差
+   在 θB 的 cos 符号翻转两侧会变号（θA=-150.4/elbow+100.5 欠 0.094 N·m，
+   θA=-153.3/elbow+35.9 过 0.057 N·m，θA 只差 3 deg）。给 J2 独立一对系数后
+   RMS 0.119→0.112、最大 0.424→0.317，且 J3 一个数都不用动。
+   K2/K3 是物理量（第二连杆质量矩），两轴分开标定说明装配/线缆对 J2 的
+   影响不能用同一组集总参数描述——这是实测结论，不是笔误。 */
+volatile float g_K1 = 0.2100f;
+volatile float g_K2 = 0.1482f;      /* J3 用，勿与 J2 混用 */
+volatile float g_K3 = -0.0020f;     /* J3/J4/J5 用 */
+volatile float g_K2_j2 = 0.1298f;   /* 仅 J2 */
+volatile float g_K3_j2 = -0.0058f;  /* 仅 J2 */
 
 /* 静态辨识的力矩偏置，单位 N·m，使用模型坐标（在轴方向和 scale 之前）。 */
-/* J2 常数偏置。5 个标定锁定测点（θA=161.8/164.8/205.5/207.5/302.2 deg）
-   的误差同号（+0.063~+0.193），θA=302 处 τ2 已反号而误差仍为正，
-   故判定为偏置而非比例误差。经 scale_j2=0.87 折算后补偿降低 0.12 N·m，
-   残差从 ±0.19 降到 ±0.07。上机实测确认"比之前好太多"。 */
-volatile float g_grav_offset_j2 = -0.138f;
+/* J2 常数偏置。演变：-0.138（仅 5 个相近姿态，局部过拟合）
+   → -0.033（32 点全周，scale=0.889）→ -0.047（并入 12-08 三个 kp=15 测点后，
+   与 J2 独立 K2_j2/K3_j2 配套，scale 归 1.0）。
+   注意：offset 与 scale 互相补偿，必须成对改。 */
+volatile float g_grav_offset_j2 = -0.047f;
 volatile float g_grav_offset_j3 = 0.0f;
 
 /* 符号已由当前装配实机确认，不要随 CAD 推导覆盖。 */
@@ -69,7 +78,7 @@ void Arm_CalcGravityTorque(float q[6], float tau_g[6])
     g_cosC = cC;
 
     tau_g[0] = 0.0f;
-    tau_g[1] = g_grav_sign * G_CONST * (g_K1 * cA + g_K2 * cB + g_K3 * cC)
+    tau_g[1] = g_grav_sign * G_CONST * (g_K1 * cA + g_K2_j2 * cB + g_K3_j2 * cC)
              + g_grav_offset_j2;
     tau_g[2] = g_grav_sign * G_CONST * (g_K2 * cB + g_K3 * cC)
              + g_grav_offset_j3;

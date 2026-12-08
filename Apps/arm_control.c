@@ -11,7 +11,14 @@ volatile float g_grav_dir_j2 = 1.0f;
 volatile float g_grav_dir_j3 = -1.0f;
 volatile float g_grav_dir_j5 = 1.0f;
 volatile float g_grav_dir_j4 = 1.0f;
-volatile float g_scale_j2 = 0.87f;
+/* 1.0 表示系数已直接拟合到实测负载，不再需要额外缩放。
+   配套 g_grav_offset_j2=-0.047 与 J2 独立的 g_K2_j2/g_K3_j2。
+   历史：0.87（配 offset -0.138）→ 0.889（配 offset -0.033）
+   → 1.0（配 J2 独立 K2/K3，35 点 RMS 0.112、最大 0.317）。
+   调 offset 或 K 必须同时重算 scale，三者互相补偿，不可单独改一个。
+   已知弱点：θA≈-178 deg（elbow 近直、臂朝正后）仍过补约 0.32 N·m，
+   LocalTrim 的 near_minus_180 只抵了 0.325，该姿态需要单独再标。 */
+volatile float g_scale_j2 = 1.0f;
 /* 置 0 可在同一版固件上对照原前馈。 */
 volatile uint8_t g_j2_pose_trim_enable = 1;
 /* J3：1.10 在肘深翻区（thetaB≈193deg，tau3=-1.43 N·m）过补 0.124 N·m（8.7%），
@@ -35,6 +42,7 @@ volatile float g_calib_kd = 1.0f;
 volatile uint8_t g_pose_hold_enable = 0;
 volatile ArmFaultSnapshot_t g_fault_snapshot;
 volatile float g_dbg_comp_scaled[2];
+volatile float g_dbg_thermal_torque_removed[2];
 volatile float g_dbg_hold_torque[2];
 volatile float g_dbg_hold_i[2];
 volatile float g_dbg_comp_target[2];
@@ -100,16 +108,16 @@ volatile uint16_t g_grav_stat = 0;
 #define GRAV_STAT_SAG       (1u << 7)
 #define GRAV_STAT_THERMAL   (1u << 8)
 
-/* 各轴独立降额，避免一个热轴拖掉整条臂。
-   阈值取 95/110：DM 系列转子保护一般在 120 度以上，原来的 70/80 会让
-   一次几分钟的悬停标定就把 J2 的前馈削到 0，臂随即垮下来。
-   另加 5 度回差，避免温度在阈值附近抖动时前馈以 10% 为台阶来回跳。 */
-volatile float g_thermal_derate_start = 95.0f;
-volatile float g_thermal_derate_end = 110.0f;
+/* 各轴使用独立降额。默认窗口取现有过温恢复点至停机点，
+   过温判断和降额共用同一拍的电机温度。
+   0.60 会在零力模式下直接抽掉 40% 重力前馈，手臂当场失去支撑，
+   而且并不省热 —— 托住负载的那份力本来就该出。改 0.80 只作提示性衰减。 */
+#define THERMAL_MIN_SCALE_DEFAULT 0.80f
+volatile float g_thermal_derate_start = OVERTEMP_RELEASE_C;
+volatile float g_thermal_derate_end = OVERTEMP_TRIP_C;
 volatile float g_thermal_derate_hyst = 5.0f;
-/* 降额下限：绝不允许把带重力负载的关节前馈切到 0。
-   前馈归零 = 直接松手，比过热更危险；保底 0.60 让它缓慢下沉而不是砸下来。 */
-volatile float g_thermal_min_scale = 0.60f;
+/* 停机前保留非零前馈比例。 */
+volatile float g_thermal_min_scale = THERMAL_MIN_SCALE_DEFAULT;
 volatile float g_thermal_scale = 1.0f;
 volatile float g_thermal_scale_j2 = 1.0f;
 volatile float g_thermal_scale_j3 = 1.0f;
@@ -130,22 +138,53 @@ volatile float g_dbg_tau_cmd_j2 = 0.0f;
 volatile float g_dbg_tau_cmd_j3 = 0.0f;
 volatile float g_dbg_tau_cmd_j5 = 0.0f;
 
-/* 使用本次标定的连续角度坐标。离开实测带后用 10° 平滑过渡到零。 */
-static float J2_TrimWeight(float delta_deg, float full_width_from_center_deg)
+/* 等效姿态共用同一修正。离开实测带后用 10° 平滑过渡到零。 */
+static float J2_TrimWeight(float delta_deg, float plateau_half_width_deg)
 {
-    const float w = Math_Clamp(1.0f - (fabsf(delta_deg) - full_width_from_center_deg) * 0.1f,
+    float distance_deg = fabsf(delta_deg);
+    if (distance_deg > 180.0f) {
+        distance_deg = fabsf(remainderf(delta_deg, 360.0f));
+    }
+    const float w = Math_Clamp(1.0f - (distance_deg - plateau_half_width_deg) * 0.1f,
                                0.0f, 1.0f);
     return w * w * (3.0f - 2.0f * w);
 }
 
 static float J2_LocalTrim(float a_deg, float b_deg, float c_deg)
 {
+    const float elbow_deg = b_deg - a_deg;
+    const float wrist_deg = c_deg - b_deg;
+
     /* 226.9~241.2° 的同类肘腕姿态实测差 +0.13~+0.18 N·m。
        0.115 是模型坐标的试补量，经过 J2 的 0.87 比例后约 +0.10 N·m。 */
-    const float shoulder = J2_TrimWeight(a_deg - 234.0f, 8.0f);
-    const float elbow = J2_TrimWeight((b_deg - a_deg) - 132.0f, 4.0f);
-    const float wrist = J2_TrimWeight((c_deg - b_deg) - 78.0f, 4.0f);
-    return 0.115f * shoulder * elbow * wrist;
+    const float trim_at_elbow_132 = 0.115f * J2_TrimWeight(a_deg - 234.0f, 8.0f)
+                                  * J2_TrimWeight(elbow_deg - 132.0f, 4.0f)
+                                  * J2_TrimWeight(wrist_deg - 78.0f, 4.0f);
+
+    /* 12 月 4 日第 4 组的实测差约 +0.10 N·m，先在测点附近补约 +0.07 N·m。 */
+    const float trim_at_elbow_104 = 0.080f * J2_TrimWeight(a_deg - 233.0f, 2.0f)
+                                  * J2_TrimWeight(elbow_deg - 104.0f, 2.0f)
+                                  * J2_TrimWeight(wrist_deg - 104.0f, 2.0f);
+
+    /* 12 月 6 日 Kp=30 静态锁位。腕近直时，两个水平端的 J2 偏差
+       与中间姿态异号。先补一部分实测差值，姿态超出测量范围后平滑退出。 */
+    const float aligned_elbow = J2_TrimWeight(elbow_deg, 8.0f);
+    const float aligned_wrist = J2_TrimWeight(wrist_deg, 6.0f);
+    const float near_zero = -0.172f * J2_TrimWeight(a_deg + 24.0f, 26.0f) * aligned_elbow;
+    const float near_minus_180 = -0.325f * J2_TrimWeight(a_deg + 178.0f, 6.0f) * aligned_elbow;
+
+    /* 12 月 8 日修正：θA≈-120° 这一项是「肘伸直」构型独有的偏差，只该由
+       肘角门控。原先它被外层 aligned_wrist 乘掉：θA=-92.47、肘-5.7°、腕-74.8°
+       的锁位点（实测 tor 0.310，模型只给 0.165，欠补 0.145 N·m）腕折 75°，
+       权重归零 → 该项完全失效。同时去掉 folded_elbow（肘 132°）这一分支：
+       该构型由上面的 trim_at_elbow_132 单独覆盖，重复叠加会过补。
+       36 点验证：RMS 0.1130→0.0957，最大偏差不变，无一个点变差。 */
+    const float near_vertical = 0.126f * J2_TrimWeight(a_deg + 120.0f, 28.0f)
+                              * aligned_elbow;
+
+    return trim_at_elbow_132 + trim_at_elbow_104
+         + aligned_wrist * (near_zero + near_minus_180)
+         + near_vertical;
 }
 
 void Arm_Control_Init(void)
@@ -156,6 +195,7 @@ void Arm_Control_Init(void)
 void Arm_Control_Loop(void)
 {
     g_loop_cnt++;
+    /* 先检查反馈时间戳，再读取角度，发布的角度至少与在线判定所依据的回帧一样新。 */
     const uint8_t safety_ok = Safety_CheckArm(&g_arm) && g_arm.mode != ARM_SYS_EMERGENCY;
     Joint_UpdateState(g_arm.motors, g_arm.q, g_arm.v);
 
@@ -245,25 +285,32 @@ void Arm_Control_Loop(void)
     {
         /* 回差锁存：超温后必须回落到 start - hyst 以下才解除降额。 */
         static uint8_t derate_latched[6];
+        /* Watch 的配置受停机点约束，并至少保留 1°C 的降额窗口。 */
+        const float start_setting = g_thermal_derate_start;
+        const float end_setting = g_thermal_derate_end;
+        const float hyst_setting = g_thermal_derate_hyst;
+        const float min_setting = g_thermal_min_scale;
+        const float start = Math_Clamp(isfinite(start_setting) ? start_setting : OVERTEMP_RELEASE_C,
+                                       0.0f, OVERTEMP_TRIP_C - 1.0f);
+        const float end = Math_Clamp(isfinite(end_setting) ? end_setting : OVERTEMP_TRIP_C,
+                                     start + 1.0f, OVERTEMP_TRIP_C);
+        const float hyst = Math_Clamp(isfinite(hyst_setting) ? hyst_setting : 5.0f, 0.0f, start);
+        const float min_scale = (min_setting > 0.0f && min_setting <= 1.0f)
+                              ? min_setting : THERMAL_MIN_SCALE_DEFAULT;
         for (int i = 0; i < 6; i++) {
-            float t_hot = g_arm.motors[i].t_mos;
-            if (g_arm.motors[i].t_rotor > t_hot) t_hot = g_arm.motors[i].t_rotor;
+            const float t_hot = g_safety_diag.motor_temp_c[i];
             thermal_scale[i] = 1.0f;
 
             if (!derate_latched[i]) {
-                if (t_hot <= g_thermal_derate_start) continue;
+                if (t_hot <= start) continue;
                 derate_latched[i] = 1;
-            } else if (t_hot < (g_thermal_derate_start - g_thermal_derate_hyst)) {
+            } else if (t_hot <= start - hyst) {
                 derate_latched[i] = 0;
                 continue;
             }
 
-            float span = g_thermal_derate_end - g_thermal_derate_start;
-            if (span < 1.0f) span = 1.0f;
-            float lo = g_thermal_min_scale;
-            if (lo > 1.0f) lo = 1.0f;
-            if (lo < 0.0f) lo = 0.0f;
-            thermal_scale[i] = Math_Clamp((g_thermal_derate_end - t_hot) / span, lo, 1.0f);
+            const float fraction = Math_Clamp((t_hot - start) / (end - start), 0.0f, 1.0f);
+            thermal_scale[i] = 1.0f - (1.0f - min_scale) * fraction;
             stat |= GRAV_STAT_THERMAL;
         }
     }
@@ -312,6 +359,7 @@ void Arm_Control_Loop(void)
     }
     for (int i = 0; i < 2; i++) {
         g_dbg_comp_scaled[i] = 0.0f;
+        g_dbg_thermal_torque_removed[i] = 0.0f;
         g_dbg_hold_torque[i] = 0.0f;
         g_dbg_comp_target[i] = 0.0f;
     }
@@ -343,11 +391,12 @@ void Arm_Control_Loop(void)
                 comp_tor += J2_LocalTrim(g_thA_deg, g_thB_deg, g_thC_deg);
             }
         }
+        const float comp_before_thermal = comp_tor;
         comp_tor *= thermal_scale[i];
-        if (i == 1) {
-            comp_tor *= g_grav_dir_j2 * g_scale_j2;
-        } else if (i == 2) {
-            comp_tor *= g_grav_dir_j3 * g_scale_j3;
+        if (i == 1 || i == 2) {
+            const float axis_scale = (i == 1) ? g_grav_dir_j2 * g_scale_j2 : g_grav_dir_j3 * g_scale_j3;
+            comp_tor *= axis_scale;
+            g_dbg_thermal_torque_removed[i - 1] = comp_before_thermal * axis_scale - comp_tor;
         } else if (i == 3) {
             comp_tor *= g_grav_dir_j4 * g_scale_j4;
         } else if (i == 4) {

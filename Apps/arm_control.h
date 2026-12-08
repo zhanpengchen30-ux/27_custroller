@@ -21,6 +21,8 @@ typedef struct {
 extern volatile ArmFaultSnapshot_t g_fault_snapshot;
 /* Index 0 = J2, 1 = J3. Tracking is feedback minus the current MIT torque command. */
 extern volatile float g_dbg_comp_scaled[2];
+/* 降额前减降额后的重力前馈，单位 N·m，沿关节正方向带符号。下标 0=J2，1=J3。 */
+extern volatile float g_dbg_thermal_torque_removed[2];
 extern volatile float g_dbg_hold_torque[2];
 extern volatile float g_dbg_comp_target[2];
 extern volatile float g_dbg_torque_tracking[2];
